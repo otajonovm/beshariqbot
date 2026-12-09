@@ -13,7 +13,8 @@ ENV_FILE = BASE_DIR / ".env"
 DATA_DIR = BASE_DIR / "data"
 
 DEFAULT_GROUP_IDS = (
-    "-1003956911813,-1004421198641,-1002296741378,-1003189462638,-1002200785842"
+    "-1003956911813,-1004421198641,-1002296741378,-1003189462638,-1002200785842,"
+    "-1001788546718"
 )
 PRIMARY_GROUP_ID = -1003956911813
 PRIMARY_GROUP_INVITE = "https://t.me/+nsAZI5HKm4E5OWYy"
@@ -56,12 +57,14 @@ class Settings(BaseSettings):
     source_group_ids: str = Field(default="")
     # Admin bo'lmaganlarning xabari o'chirilib asosiy guruhga o'tkaziladi.
     sweep_group_ids: str = Field(default="-1003189462638")
+    # Yo'lovchiga "so'rovingiz yuborildi" qisqa xabari (20 s dan keyin o'chadi).
+    sweep_notice: bool = Field(default=True)
     # Haydovchi e'lonlari (xom + wizard). Bo'sh = barcha SUPERGROUP_IDS minus 426. Global.
     driver_post_group_ids: str = Field(default=DEFAULT_DRIVER_POST_GROUP_IDS)
     # Lichkadagi matn/forward uchun oldindan ko'rish (✅/❌).
     driver_raw_confirm: bool = Field(default=True)
-    # Soatiga nechta xom/wizard e'lon (spam limati).
-    driver_post_limit_per_hour: int = Field(default=20)
+    # Soatiga nechta xom/wizard e'lon. 0 yoki manfiy = limit yo'q.
+    driver_post_limit_per_hour: int = Field(default=0)
     # Avto-e'lon
     auto_post_intervals_sec: str = Field(default="30,60")
     auto_post_durations_min: str = Field(default="60,120,180")

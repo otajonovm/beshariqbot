@@ -68,8 +68,13 @@ def save_last_raw(driver_id: int, payload: RawPayload) -> None:
 
 
 def check_post_limit(driver_id: int, now: float | None = None) -> tuple[bool, int]:
-    """(ruxsat, qolgan_soniya). Limit ichida bo'lsa qolgan_soniya=0."""
-    limit = max(1, int(settings.driver_post_limit_per_hour))
+    """(ruxsat, qolgan_soniya). Limit ichida bo'lsa qolgan_soniya=0.
+
+    DRIVER_POST_LIMIT_PER_HOUR <= 0 → limit yo'q (cheksiz).
+    """
+    limit = int(settings.driver_post_limit_per_hour)
+    if limit <= 0:
+        return True, 0
     now = time.monotonic() if now is None else now
     times = _post_times[driver_id]
     while times and now - times[0] >= _HOUR:
@@ -81,6 +86,9 @@ def check_post_limit(driver_id: int, now: float | None = None) -> tuple[bool, in
 
 
 def record_post(driver_id: int, now: float | None = None) -> None:
+    # Limit o'chiq bo'lsa sanash shart emas
+    if int(settings.driver_post_limit_per_hour) <= 0:
+        return
     _post_times[driver_id].append(time.monotonic() if now is None else now)
 
 

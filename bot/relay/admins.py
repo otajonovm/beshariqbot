@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from collections.abc import Callable
@@ -21,7 +22,7 @@ class AdminCache:
         self._now = monotonic or time.monotonic
         self._ids: dict[int, set[int]] = {}
         self._fetched: dict[int, float] = {}
-        self._locks: dict[int, object] = {}
+        self._locks: dict[int, asyncio.Lock] = {}
 
     def known_admin(self, chat_id: int, user_id: int) -> bool | None:
         """True/False — kesh yangi. None — hali yuklanmagan yoki eskirgan."""
@@ -54,19 +55,40 @@ class AdminCache:
         if known is not None:
             return known
         await self.refresh(bot, chat_id)
-        return user_id in self._ids.get(chat_id, set())
+        if chat_id in self._ids:
+            return user_id in self._ids[chat_id]
+        # Adminlar ro'yxati umuman olinmagan bo'lsa, alohida get_chat_member bilan tekshiramiz.
+        try:
+            member = await bot.get_chat_member(chat_id, user_id)
+            status = getattr(member, "status", "")
+            is_adm = status in _ADMIN_STATUSES
+            if is_adm:
+                self.mark(chat_id, user_id, True)
+            return is_adm
+        except Exception as exc:
+            logger.warning(
+                "admin statusi aniqlanmadi (xavfsizlik uchun o'chirilmaydi) chat=%s user=%s: %s",
+                chat_id,
+                user_id,
+                exc,
+            )
+            return True
 
     async def refresh(self, bot: Bot, chat_id: int) -> set[int]:
-        try:
-            members = await bot.get_chat_administrators(chat_id)
-        except (TelegramBadRequest, TelegramForbiddenError) as exc:
-            logger.warning("adminlar olinmadi chat=%s: %s", chat_id, exc)
-            # Eskisini saqlab qolamiz, bo'sh deb o'chirmaymiz.
-            return self._ids.get(chat_id, set())
-        ids = {member.user.id for member in members if member.user is not None}
-        self._ids[chat_id] = ids
-        self._fetched[chat_id] = self._now()
-        return ids
+        lock = self._locks.setdefault(chat_id, asyncio.Lock())
+        async with lock:
+            if self.known_admin(chat_id, 0) is not None:
+                return self._ids.get(chat_id, set())
+            try:
+                members = await bot.get_chat_administrators(chat_id)
+            except (TelegramBadRequest, TelegramForbiddenError) as exc:
+                logger.warning("adminlar olinmadi chat=%s: %s", chat_id, exc)
+                # Eskisini saqlab qolamiz, bo'sh deb o'chirmaymiz.
+                return self._ids.get(chat_id, set())
+            ids = {member.user.id for member in members if member.user is not None}
+            self._ids[chat_id] = ids
+            self._fetched[chat_id] = self._now()
+            return ids
 
 
 admin_cache = AdminCache()

@@ -35,6 +35,16 @@ def test_compose_card_style():
     assert "Cobalt" in body
 
 
+def test_post_limit_disabled_when_zero(monkeypatch):
+    monkeypatch.setattr(raw.settings, "driver_post_limit_per_hour", 0)
+    raw._post_times.clear()
+    uid = 777
+    for _ in range(50):
+        assert raw.check_post_limit(uid, now=100.0)[0] is True
+        raw.record_post(uid, now=100.0)
+    assert len(raw._post_times[uid]) == 0
+
+
 def test_post_limit_blocks_after_quota(monkeypatch):
     monkeypatch.setattr(raw.settings, "driver_post_limit_per_hour", 2)
     raw._post_times.clear()

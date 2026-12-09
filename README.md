@@ -50,7 +50,8 @@ relay delay_ms=180 since_msg_ms=240 chat_id=... message_id=...
 | `PRIMARY_GROUP_ID` | Mavjud 426. Global guruh. `MAIN_GROUP_ID` berilmasa shu ishlatiladi |
 | `MAIN_GROUP_ID` | Yo'naltirish tushadigan guruh. Bo'sh bo'lsa `PRIMARY_GROUP_ID` |
 | `SOURCE_GROUP_IDS` | Qaysi guruhlardan olinadi. Bo'sh bo'lsa — bot turgan barcha guruhlar, asosiydan tashqari |
-| `SWEEP_GROUP_IDS` | Admin emas yozsa xabar **darhol o'chirilib** asosiy guruhga o'tkaziladi. Standart: `-1003189462638` |
+| `SWEEP_GROUP_IDS` | Eski (zaxira) ro'yxat. Asosiy boshqaruv: `/admin` → Guruhlar → **Asl xabarni o'chirish** (har guruh uchun). Yoqilsa: yo'lovchi so'rovi avval asosiy guruhga kartochka bilan yuboriladi, faqat muvaffaqiyatli yuborilgandan KEYIN asl xabar o'chiriladi (yuborilmasa o'chirilmaydi). DB'dagi ro'yxatdan o'tgan haydovchilar, guruh adminlari/egasi, botning o'z xabarlari, boshqa botlar, kanal nomidan yozilganlar, servis xabarlari (qo'shildi/chiqdi), tahrirlangan xabarlar va javob (reply) xabarlar O'CHIRILMAYDI va relay qilinmaydi. Botda "Delete messages" huquqi bo'lmasa, guruh o'chirishdan o'tkazib yuboriladi va adminga 1 marta ogohlantirish yuboriladi |
+| `SWEEP_NOTICE` | Yo'lovchiga "so'rovingiz yuborildi" xabari (20 soniyadan keyin o'zi o'chadi). Standart: `true` |
 | `SUPERGROUP_IDS` | Eski buyurtma/admin guruhlari ro'yxati (yo'naltirishdan alohida) |
 | `DEDUP_MINUTES` | Bir odam bir xil matnni shu daqiqa ichida faqat bir marta yuboradi. Standart: `10` |
 | `RELAY_MIN_SCORE` | Yo'lovchi balli chegarasi. Standart: `3` |
@@ -98,7 +99,13 @@ Oddiy holatda navbat **0 ms**. Daqiqasiga 18 tadan oshsa yoki Telegram `429 Retr
 
 Kutilayotgan yo'l, webhook va iliq ulanishda: foydalanuvchi yuborganidan asosiy guruhda ko'ringuncha ko'pincha **200–700 ms** (Telegram yetkazishi + bitta `sendMessage`). Bundan tezroq bo'lish uchun qo'shimcha baza so'rovi qo'yilmagan.
 
-Kartada ism (`tg://user`), telefon (matnda bo'lsa), «Yo'lovchiga yozish» va «Asl xabar» tugmalari bor. Forward ishlatilmaydi: odam forwardni yopgan bo'lsa haydovchi ismni ko'rmas edi.
+Kartada:
+- 👤 Ism (username bo'lsa `https://t.me/username`, bo'lmasa `tg://user?id=...`)
+- 📱 Telefon (xabarda bo'lsa)
+- 📍 Qaysi guruhdan kelgani
+- 🕒 Vaqt (`Asia/Tashkent`)
+- 💬 Asl xabar matni (HTML escape bilan)
+- **✉️ Lichkaga yozish** inline tugmasi (`t.me/username` yoki `tg://user?id=...`). Agar yo'lovchining username'i yo'q bo'lsa va Telegram maxfiylik sozlamasi (`BUTTON_USER_PRIVACY_RESTRICTED`) tugmani rad etsa, bot kartochkani tugmasiz qayta yuboradi (matndagi ism havolasi va telefon qoladi). Forward ishlatilmaydi: odam forwardni yopgan bo'lsa haydovchi ismni ko'rmas edi.
 
 ## Haydovchi: lichkaga e'lon tashlash (sodda yo'l)
 
@@ -109,7 +116,7 @@ Eski panel («📢 E'lon berish» wizard) o'z holicha ishlayveradi. Qo'shimcha s
 3. Standart holatda oldindan ko'rish chiqadi: **✅ Hamma guruhlarga yuborish** / **❌ Bekor qilish**. Tasdiqlanmasa guruhga chiqmaydi.
 4. Tasdiqdan keyin **ulangan barcha guruhlarga** (426. Global dan tashqari) yuboriladi. **426. Global** — faqat yo'lovchi/taksi hub; haydovchi e'loni u yerga tushmaydi.
 5. Oxirida: `Yuborildi: N ta guruh` (+ xato bo'lgan guruhlar).
-6. Soatlik spam limati: `DRIVER_POST_LIMIT_PER_HOUR` (standart 20).
+6. Soatlik spam limati ixtiyoriy: `DRIVER_POST_LIMIT_PER_HOUR` (standart `0` = limit yo‘q).
 7. Tez takrorlash: **🔁 Oxirgi e'lonni takrorlash**.
 
 **Nima e'lon emas:** `/start` va boshqa buyruqlar, panel tugmalari, FSM javoblari (anketa, narx, bo'sh joy).
@@ -117,7 +124,7 @@ Eski panel («📢 E'lon berish» wizard) o'z holicha ishlayveradi. Qo'shimcha s
 | O'zgaruvchi | Ma'nosi |
 | --- | --- |
 | `DRIVER_RAW_CONFIRM` | `true` (standart) — preview; `false` — darhol yuborish |
-| `DRIVER_POST_LIMIT_PER_HOUR` | Soatiga nechta xom e'lon. Standart: `20` |
+| `DRIVER_POST_LIMIT_PER_HOUR` | Soatiga nechta xom e'lon. `0` = limit yo‘q (standart). Masalan `20` — soatiga 20 ta |
 | `DRIVER_POST_GROUP_IDS` | Bo'sh = barcha `SUPERGROUP_IDS` minus **426. Global** |
 
 Mavjud haydovchilar qayta ro'yxatdan o'tkazilmaydi; yetishmasa faqat bo'sh maydon so'raladi.

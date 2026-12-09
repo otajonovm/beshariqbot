@@ -18,13 +18,16 @@ from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, Teleg
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, LinkPreviewOptions, Message
 
 from bot.config import settings
+from bot.relay import policy
 from bot.relay.admins import admin_cache
-from bot.relay.card import RelayCard, contact_url, render
+from bot.relay.card import RelayCard, render
 from bot.relay.dedup import Dedup
-from bot.relay.detect import classify, extract_phones, normalize
+from bot.relay.detect import classify, extract_phones
+from bot.relay.drivers import driver_cache
 from bot.relay.gate import rejection_reason
 from bot.relay.outbound import OutboundQueue
 from bot.relay.store import save_hit
+from bot.services import app_settings
 from bot.services.notify import notify_admins
 
 logger = logging.getLogger(__name__)
@@ -69,10 +72,15 @@ def seen_group_ids() -> list[int]:
     return list(_seen.keys())
 
 
+def _main_id() -> int:
+    """Asosiy guruh: panelda o'zgartirilgan bo'lsa shu, aks holda config."""
+    return app_settings.resolved_main_group_id()
+
+
 def groups_overview() -> str:
-    main_id = settings.resolved_main_group_id
+    main_id = _main_id()
     sources = settings.resolved_source_group_ids
-    sweep = sorted(settings.resolved_sweep_group_ids)
+    sweep = sorted(policy.sweep_chat_ids(settings.resolved_sweep_group_ids))
     lines = [
         "🚕 <b>Yo'naltirish</b>",
         f"Asosiy guruh: <code>{main_id}</code>",
@@ -154,20 +162,6 @@ def _has_payload(message: Message, body: str) -> bool:
     )
 
 
-def _contact_markup(user_id: int, username: str | None) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text="🟢 Yo'lovchiga yozish",
-                    url=contact_url(user_id, username),
-                    style="success",
-                )
-            ]
-        ]
-    )
-
-
 def _origin_only_markup(markup: InlineKeyboardMarkup) -> InlineKeyboardMarkup | None:
     """tg://user privacy xatosida faqat Asl xabar tugmasini qoldirish."""
     rows: list[list[InlineKeyboardButton]] = []
@@ -214,37 +208,126 @@ async def _send_relay_card(
         )
 
 
-async def _delete_fast(bot: Bot, chat_id: int, message_id: int) -> None:
+_ALREADY_GONE = ("message to delete not found", "message_id_invalid")
+_NO_RIGHTS = (
+    "not enough rights",
+    "can't be deleted",
+    "chat_admin_required",
+    "have no rights",
+    "forbidden",
+)
+
+_SERVICE_ATTRS = (
+    "new_chat_members",
+    "left_chat_member",
+    "new_chat_title",
+    "new_chat_photo",
+    "delete_chat_photo",
+    "group_chat_created",
+    "supergroup_chat_created",
+    "channel_chat_created",
+    "migrate_to_chat_id",
+    "migrate_from_chat_id",
+    "pinned_message",
+    "forum_topic_created",
+    "forum_topic_edited",
+    "forum_topic_closed",
+    "forum_topic_reopened",
+    "video_chat_started",
+    "video_chat_ended",
+    "video_chat_scheduled",
+    "video_chat_participants_invited",
+    "message_auto_delete_timer_changed",
+    "boost_added",
+    "chat_background_set",
+)
+
+
+def _is_service_message(message: Message) -> bool:
+    return any(getattr(message, attr, None) for attr in _SERVICE_ATTRS)
+
+
+async def _persist_cannot_delete(chat_id: int) -> None:
     try:
-        await bot.delete_message(chat_id, message_id)
-    except TelegramRetryAfter as exc:
-        await asyncio.sleep(float(exc.retry_after) + 0.05)
-        try:
-            await bot.delete_message(chat_id, message_id)
-        except (TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter):
-            logger.warning("sweep o'chirilmadi chat=%s msg=%s", chat_id, message_id)
-    except (TelegramBadRequest, TelegramForbiddenError):
-        logger.warning("sweep o'chirilmadi chat=%s msg=%s", chat_id, message_id)
+        from sqlalchemy import update
+
+        from bot.database.models import BotGroup, async_session_maker
+
+        async with async_session_maker() as session:
+            await session.execute(
+                update(BotGroup).where(BotGroup.chat_id == chat_id).values(can_delete=False)
+            )
+            await session.commit()
+    except Exception:
+        logger.debug("can_delete DB ga yozilmadi chat=%s", chat_id, exc_info=True)
 
 
-def _is_media(message: Message) -> bool:
-    return bool(
-        message.photo
-        or message.video
-        or message.document
-        or message.voice
-        or message.audio
-        or message.video_note
-        or message.animation
-        or message.sticker
+def _warn_no_delete_once(bot: Bot, chat_id: int, chat_title: str = "") -> None:
+    """Botda o'chirish huquqi bo'lmagan guruh haqida adminga faqat bir marta xabar."""
+    if not policy.mark_no_delete_warned(chat_id):
+        return
+    title = html.escape((chat_title or "").strip() or str(chat_id), quote=False)
+    spawn(
+        notify_admins(
+            bot,
+            "⚠️ Guruhda xabarni o'chirish huquqi yo'q — botga "
+            "<b>Delete messages</b> huquqini bering. Bu guruh o'chirishdan o'tkazib yuboriladi.\n"
+            f"Guruh: <b>{title}</b> (<code>{chat_id}</code>)",
+        )
     )
 
 
-async def _publish_sweep(bot: Bot, message: Message, body: str) -> None:
+async def _delete_fast(
+    bot: Bot,
+    chat_id: int,
+    message_id: int,
+    *,
+    chat_title: str = "",
+) -> bool:
+    """True — o'chirildi (yoki allaqachon yo'q). Huquq yo'q bo'lsa kesh yangilanadi."""
+    for attempt in range(2):
+        try:
+            await bot.delete_message(chat_id, message_id)
+            return True
+        except TelegramRetryAfter as exc:
+            if attempt == 1:
+                logger.warning("sweep o'chirilmadi (flood) chat=%s msg=%s", chat_id, message_id)
+                return False
+            await asyncio.sleep(float(exc.retry_after) + 0.05)
+        except (TelegramBadRequest, TelegramForbiddenError) as exc:
+            err = str(exc).lower()
+            if any(token in err for token in _ALREADY_GONE):
+                return True
+            if isinstance(exc, TelegramForbiddenError) or any(t in err for t in _NO_RIGHTS):
+                policy.mark_cannot_delete(chat_id)
+                spawn(_persist_cannot_delete(chat_id))
+                _warn_no_delete_once(bot, chat_id, chat_title)
+            logger.warning("sweep o'chirilmadi chat=%s msg=%s: %s", chat_id, message_id, exc)
+            return False
+    return False
+
+
+def _collect_phones(message: Message, body: str, base: tuple[str, ...] | list[str]) -> list[str]:
+    phones = list(base)
+    contact = getattr(message, "contact", None)
+    if contact is not None and getattr(contact, "phone_number", None):
+        for p in extract_phones(contact.phone_number):
+            if p not in phones:
+                phones.append(p)
+    if not phones:
+        phones = extract_phones(body)
+    return phones
+
+
+async def _publish_sweep(
+    bot: Bot,
+    message: Message,
+    body: str,
+    phones: list[str],
+) -> None:
     user = message.from_user
     chat = message.chat
     assert user is not None and chat is not None
-    phones = extract_phones(body)
     text, markup = render(
         RelayCard(
             user_id=user.id,
@@ -257,49 +340,129 @@ async def _publish_sweep(bot: Bot, message: Message, body: str) -> None:
             body=body or "📎 Media",
             phones=phones,
             hide_origin=True,
+            sent_at=getattr(message, "date", None),
         )
     )
-    main_id = settings.resolved_main_group_id
-    # Media hali o'chirilmagan bo'lishi kerak — avval copy.
-    if _is_media(message):
-        try:
-            await bot.copy_message(
-                chat_id=main_id,
-                from_chat_id=chat.id,
-                message_id=message.message_id,
-                reply_markup=_contact_markup(user.id, user.username),
-            )
-            return
-        except (TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter):
-            logger.warning("sweep copy bo'lmadi, karta yuboriladi chat=%s", chat.id)
-    await _send_relay_card(bot, main_id, text, markup)
+    await _send_relay_card(bot, _main_id(), text, markup)
+
+
+_TELEGRAM_SERVICE_IDS = frozenset({777000, 136817688, 1087968824})
+_notice_at: dict[tuple[int, int], float] = {}
+NOTICE_TTL_SEC = 20
+NOTICE_COOLDOWN_SEC = 180
+
+
+async def _should_ignore_sender(message: Message, bot: Bot) -> str | None:
+    """None — oddiy yo'lovchi nomzodi. Aks holda o'chirilmasligi/relay qilinmasligi sababi."""
+    if getattr(message, "edit_date", None) is not None:
+        return "edited"
+    if _is_service_message(message):
+        return "service"
+    if getattr(message, "sender_chat", None) is not None:
+        return "sender-chat"
+    user = message.from_user
+    if user is None:
+        return "no-user"
+    if user.is_bot:
+        return "bot"
+    bot_id = getattr(bot, "id", None)
+    if bot_id is not None and user.id == bot_id:
+        return "self-bot"
+    if user.id in _TELEGRAM_SERVICE_IDS:
+        return "telegram-service"
+    if user.id in settings.admin_ids:
+        return "bot-admin"
+    chat = message.chat
+    if chat is not None and await admin_cache.is_admin(bot, chat.id, user.id):
+        return "group-admin"
+    if await driver_cache.is_driver(user.id):
+        return "registered-driver"
+    return None
+
+
+def _is_real_reply(message: Message) -> bool:
+    """Boshqa odam xabariga javob (forum mavzusiga kirish emas)."""
+    reply = message.reply_to_message
+    if reply is None:
+        return False
+    if getattr(reply, "forum_topic_created", None) is not None:
+        return False
+    if message.is_topic_message and reply.message_id == message.message_thread_id:
+        return False
+    return True
+
+
+async def _notify_moved(bot: Bot, message: Message) -> None:
+    """Yo'lovchiga qisqa xabar (o'zi o'chadi): so'rovi asosiy guruhga yuborildi."""
+    if not settings.sweep_notice:
+        return
+    chat, user = message.chat, message.from_user
+    if chat is None or user is None:
+        return
+    now = time.monotonic()
+    key = (chat.id, user.id)
+    if now - _notice_at.get(key, 0.0) < NOTICE_COOLDOWN_SEC:
+        return
+    _notice_at[key] = now
+    if len(_notice_at) > 2000:
+        for stale in [k for k, t in _notice_at.items() if now - t > NOTICE_COOLDOWN_SEC]:
+            _notice_at.pop(stale, None)
+    name = html.escape((user.full_name or "").strip() or "Yo'lovchi", quote=False)
+    text = (
+        f'✅ <a href="tg://user?id={user.id}">{name}</a>, so\'rovingiz haydovchilarga '
+        "yuborildi. Tez orada siz bilan bog'lanishadi."
+    )
+    try:
+        sent = await bot.send_message(
+            chat.id,
+            text,
+            message_thread_id=message.message_thread_id if message.is_topic_message else None,
+            link_preview_options=_NO_PREVIEW,
+        )
+        await asyncio.sleep(NOTICE_TTL_SEC)
+        await bot.delete_message(chat.id, sent.message_id)
+    except (TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter):
+        logger.debug("sweep notice yuborilmadi/o'chmadi chat=%s", chat.id)
 
 
 async def sweep_message(message: Message, bot: Bot) -> bool:
-    """True — sweep guruhda qayta ishlandi (boshqa relay yo'liga o'tmasin)."""
+    """True — sweep guruhda qayta ishlandi (boshqa relay yo'liga o'tmasin).
+
+    Tartib: asosiy guruhga YUBORISH → keyin o'chirish. Yuborilmasa xabar o'chirilmaydi
+    (yo'lovchi so'rovi yo'qolmasin).
+    """
     chat = message.chat
+    if chat is None or chat.type not in {"group", "supergroup"}:
+        return False
+    if chat.id == _main_id():
+        return False
+    if not policy.sweep_enabled(chat.id, settings.resolved_sweep_group_ids):
+        return False
+    # Bot o'chira olmaydigan guruh — o'tkazib yuboriladi va adminga 1 marta ogohlantirish.
+    if not policy.can_delete_here(chat.id):
+        _warn_no_delete_once(bot, chat.id, chat.title or "")
+        return False
+
+    started = time.perf_counter()
+    ignore_reason = await _should_ignore_sender(message, bot)
+    if ignore_reason is not None:
+        logger.debug(
+            "sweep ignore chat=%s msg=%s reason=%s",
+            chat.id,
+            getattr(message, "message_id", None),
+            ignore_reason,
+        )
+        return True
+    # Boshqa odamga javob (haydovchi bilan muloqot) — tegmaymiz.
+    if _is_real_reply(message):
+        return True
+
     user = message.from_user
-    if chat is None or user is None:
-        return False
-    if chat.id not in settings.resolved_sweep_group_ids:
-        return False
-    if chat.type not in {"group", "supergroup"}:
-        return False
-    if message.edit_date is not None:
-        return True
-    if user.is_bot:
-        return True
-    # Guruh nomidan (anonim admin) yozilgan xabar — o'chirmaymiz.
-    if message.sender_chat is not None and message.sender_chat.id == chat.id:
-        return True
+    assert user is not None
 
     note_group(chat.id, chat.title or "", "sweep")
     body = _message_body(message)
     if not _has_payload(message, body):
-        return True
-
-    started = time.perf_counter()
-    if await admin_cache.is_admin(bot, chat.id, user.id):
         return True
 
     # Faqat yo'lovchi so'rovi o'tadi — haydovchi/taksi e'loni 426 ga tushmasin.
@@ -308,7 +471,7 @@ async def sweep_message(message: Message, bot: Bot) -> bool:
         max_chars=settings.relay_max_chars,
         min_score=settings.relay_min_score,
     )
-    if not decision.accept:
+    if not decision.accept or decision.normalized.startswith("yangi buyurtma"):
         logger.debug(
             "sweep skip driver/other chat=%s p=%s d=%s reason=%s",
             chat.id,
@@ -318,58 +481,59 @@ async def sweep_message(message: Message, bot: Bot) -> bool:
         )
         return True
 
-    # Xabar ID bo'yicha dublikat; matn dedup sweepda yo'q — har biri o'tadi.
+    window = max(1, settings.dedup_minutes) * 60
     duplicate = dedup.claim(
         chat.id,
         message.message_id,
         user.id,
-        f"sweep:{chat.id}:{message.message_id}",
-        window_sec=86_400,
+        decision.normalized,
+        window_sec=window,
     )
     if duplicate is not None:
-        # Takror update — baribir o'chirishga urinamiz.
-        spawn(_delete_fast(bot, chat.id, message.message_id))
+        logger.debug("sweep %s chat=%s msg=%s", duplicate, chat.id, message.message_id)
         return True
 
+    phones = _collect_phones(message, body, decision.phones)
     try:
-        if _is_media(message):
-            # Copy uchun asl xabar kerak — avval yuboramiz, keyin o'chiramiz.
-            await _publish_sweep(bot, message, body)
-            await _delete_fast(bot, chat.id, message.message_id)
-        else:
-            # Matn: o'chirish va yuborish parallel — tezlashadi.
-            delete_task = asyncio.create_task(_delete_fast(bot, chat.id, message.message_id))
-            try:
-                await _publish_sweep(bot, message, body)
-            finally:
-                if not delete_task.done():
-                    await delete_task
+        # 1) asosiy guruhga yuborish
+        await _publish_sweep(bot, message, body, phones)
     except Exception as exc:
+        # Yuborilmadi → xabar o'chirilmaydi, keyingi urinish mumkin.
         dedup.release(
             chat.id,
             message.message_id,
             user.id,
-            f"sweep:{chat.id}:{message.message_id}",
+            decision.normalized,
         )
-        spawn(_delete_fast(bot, chat.id, message.message_id))
         logger.exception("sweep yuborilmadi chat=%s msg=%s", chat.id, message.message_id)
         spawn(
             _alert(
                 bot,
-                "⚠️ Sweep yo'naltirish yuborilmadi. "
-                f"<code>{settings.resolved_main_group_id}</code>\n"
+                "⚠️ Sweep yo'naltirish yuborilmadi (xabar o'chirilmadi). "
+                f"Asosiy guruh: <code>{_main_id()}</code>\n"
                 f"{html.escape(str(exc)[:300], quote=False)}",
             )
         )
-        return
+        return True
+
+    # 2) asl xabarni o'chirish (faqat yuborilgandan keyin)
+    deleted = await _delete_fast(
+        bot,
+        chat.id,
+        message.message_id,
+        chat_title=chat.title or "",
+    )
+    if deleted:
+        spawn(_notify_moved(bot, message))
 
     handle_ms = int((time.perf_counter() - started) * 1000)
     logger.info(
-        "sweep delay_ms=%s chat_id=%s message_id=%s user_id=%s",
+        "sweep delay_ms=%s chat_id=%s message_id=%s user_id=%s deleted=%s",
         handle_ms,
         chat.id,
         message.message_id,
         user.id,
+        deleted,
     )
     spawn(
         save_hit(
@@ -377,7 +541,7 @@ async def sweep_message(message: Message, bot: Bot) -> bool:
             message_id=message.message_id,
             title=chat.title or "",
             user_id=user.id,
-            norm_text=normalize(body)[:420] if body else f"sweep:{message.message_id}",
+            norm_text=decision.normalized[:420],
             handle_ms=handle_ms,
         )
     )
@@ -400,17 +564,27 @@ async def relay_message(message: Message, bot: Bot) -> None:
     note_group(chat.id, chat.title or "")
     user = message.from_user
     body = message.text if message.text is not None else (message.caption or "")
+    # Guruh flagi (panel) bor bo'lsa — shu; yo'q bo'lsa eski SOURCE_GROUP_IDS mantiqi.
+    flag = policy.relay_enabled(chat.id)
+    if flag is False:
+        logger.debug("relay skip %s relay-flag-off", chat.id)
+        return
+    source_ids = None if flag else settings.resolved_source_group_ids
     reason = rejection_reason(
         chat_type=chat.type,
         chat_id=chat.id,
-        main_id=settings.resolved_main_group_id,
-        source_ids=settings.resolved_source_group_ids,
+        main_id=_main_id(),
+        source_ids=source_ids,
         is_bot=bool(user is None or user.is_bot),
         text=body,
-        edited=message.edit_date is not None,
+        edited=getattr(message, "edit_date", None) is not None,
     )
     if reason is not None or user is None:
         logger.debug("relay skip %s %s", chat.id, reason)
+        return
+    ignore_reason = await _should_ignore_sender(message, bot)
+    if ignore_reason is not None:
+        logger.debug("relay ignore chat=%s msg=%s reason=%s", chat.id, message.message_id, ignore_reason)
         return
     decision = classify(
         body,
@@ -441,10 +615,11 @@ async def relay_message(message: Message, bot: Bot) -> None:
             chat_username=chat.username,
             message_id=message.message_id,
             body=body,
-            phones=list(decision.phones),
+            phones=_collect_phones(message, body, decision.phones),
+            sent_at=getattr(message, "date", None),
         )
     )
-    main_id = settings.resolved_main_group_id
+    main_id = _main_id()
     try:
         await _send_relay_card(bot, main_id, text, markup)
     except Exception as exc:

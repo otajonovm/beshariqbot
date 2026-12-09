@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot.config import settings
 from bot.database.models import BotGroup, utcnow
+from bot.relay import policy as relay_policy
 from bot.services import app_settings
 
 logger = logging.getLogger(__name__)
@@ -32,15 +33,15 @@ async def upsert_group(
         ctype = "supergroup"
     is_channel = ctype == "channel"
     if row is None:
-        # Yangi: reklama default ON; kanalda faqat reklama (relay/e'lon o'chiq)
+        # Yangi: reklama ON; kanalda ham haydovchi e'loni ON (relay yo'q)
         is_main = chat_id == main_id and not is_channel
         row = BotGroup(
             chat_id=chat_id,
             title=title or "",
             chat_type=ctype,
             flag_relay_source=not is_main and not is_channel,
-            flag_driver_posts=not is_main and not is_channel,
-            flag_auto_posts=not is_main and not is_channel,
+            flag_driver_posts=not is_main,
+            flag_auto_posts=not is_main,
             flag_bot_ads=True,
             flag_delete_original=(
                 False if is_channel else chat_id in settings.resolved_sweep_group_ids
@@ -58,6 +59,7 @@ async def upsert_group(
             row.approved = bool(approved)
         row.updated_at = utcnow()
     await session.flush()
+    relay_policy.put(row)
     return row
 
 
@@ -101,7 +103,39 @@ async def ensure_known_groups(session: AsyncSession) -> None:
         )
         await app_settings.set_setting(session, "ad_main_group_enabled", False)
         await app_settings.set_setting(session, "ad_main_off_v1", True)
+    # Bir martalik: taxi kanaliga haydovchi e'lonlarini yoqish
+    channel_id = -1001788546718
+    if not app_settings.get_cached("driver_posts_channel_v1"):
+        ch = await upsert_group(
+            session,
+            channel_id,
+            title="BESHARIQ — TOSHKENT | TAXI",
+            approved=True,
+            chat_type="channel",
+        )
+        ch.flag_driver_posts = True
+        ch.flag_auto_posts = True
+        ch.flag_bot_ads = True
+        ch.flag_relay_source = False
+        ch.can_post = True
+        await app_settings.set_setting(session, "driver_posts_channel_v1", True)
+    # Bir martalik: oddiy guruhlarda "o'chirib → asosiy guruhga" yoqilsin
+    # (bot o'chira olmaydigan guruhlar chiqarib tashlanadi).
+    if not app_settings.get_cached("sweep_all_groups_v1"):
+        await session.execute(
+            update(BotGroup)
+            .where(
+                BotGroup.approved.is_(True),
+                BotGroup.is_main.is_(False),
+                BotGroup.chat_type != "channel",
+                BotGroup.can_delete.is_not(False),
+            )
+            .values(flag_delete_original=True, flag_relay_source=True)
+        )
+        await app_settings.set_setting(session, "sweep_all_groups_v1", True)
     await session.flush()
+    rows = (await session.execute(select(BotGroup))).scalars().all()
+    relay_policy.load(list(rows))
 
 
 async def list_groups(session: AsyncSession) -> list[BotGroup]:
@@ -132,6 +166,7 @@ async def set_group_flag(
     setattr(row, attr, bool(value))
     row.updated_at = utcnow()
     await session.flush()
+    relay_policy.put(row)
     return row
 
 
@@ -145,6 +180,8 @@ async def set_main_group(session: AsyncSession, chat_id: int) -> BotGroup | None
     row.flag_auto_posts = False
     await app_settings.set_setting(session, "main_group_id", chat_id)
     await session.flush()
+    rows = (await session.execute(select(BotGroup))).scalars().all()
+    relay_policy.load(list(rows))
     return row
 
 
@@ -167,6 +204,7 @@ async def mark_group_unreachable(
     row.flag_relay_source = False
     row.updated_at = utcnow()
     await session.flush()
+    relay_policy.put(row)
     logger.info("Guruh unreachable chat=%s reason=%s", chat_id, reason or "—")
     return row
 
@@ -214,11 +252,31 @@ async def refresh_group_meta(bot: Bot, session: AsyncSession, chat_id: int) -> B
         row.can_delete = False
     row.updated_at = utcnow()
     await session.flush()
+    relay_policy.put(row)
     return row
 
 
+async def refresh_all_meta(bot: Bot) -> None:
+    """Ishga tushganda barcha guruhlarning huquqlarini (can_delete) yangilash."""
+    from bot.database.models import async_session_maker
+
+    try:
+        async with async_session_maker() as session:
+            rows = (
+                await session.execute(select(BotGroup).where(BotGroup.approved.is_(True)))
+            ).scalars().all()
+            for row in rows:
+                try:
+                    await refresh_group_meta(bot, session, row.chat_id)
+                except Exception:
+                    logger.exception("meta yangilanmadi %s", row.chat_id)
+            await session.commit()
+    except Exception:
+        logger.exception("refresh_all_meta")
+
+
 def driver_post_chat_ids(groups: list[BotGroup] | None, *, auto: bool = False) -> list[int]:
-    """Haydovchi / avto e'lon guruhlari (asosiy emas, kanal emas, can_post)."""
+    """Haydovchi / avto e'lon guruh + kanallar (asosiy hub emas, can_post)."""
     if not groups:
         return list(settings.resolved_driver_post_group_ids)
     out: list[int] = []
@@ -227,8 +285,9 @@ def driver_post_chat_ids(groups: list[BotGroup] | None, *, auto: bool = False) -
             continue
         if g.can_post is False:
             continue
-        if g.is_main or g.is_channel():
+        if g.is_main:
             continue
+        # Kanal: Post Messages kerak — can_post False bo'lsa yuqorida chiqarilgan
         if auto and not g.flag_auto_posts:
             continue
         if not auto and not g.flag_driver_posts:

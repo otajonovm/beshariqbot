@@ -134,17 +134,27 @@ async def prepare(bot: Bot, scheduler: AsyncIOScheduler) -> None:
     try:
         await load_keywords()
         await warm_dedup(dedup, settings.dedup_minutes)
-        for chat_id in settings.resolved_sweep_group_ids:
+        from bot.relay import policy as relay_policy
+        from bot.relay.drivers import driver_cache
+        from bot.relay.service import _main_id
+        from bot.relay.service import spawn as relay_spawn
+        from bot.services.bot_groups import refresh_all_meta
+
+        await driver_cache.refresh()
+        sweep_ids = relay_policy.sweep_chat_ids(settings.resolved_sweep_group_ids)
+        for chat_id in sorted(sweep_ids):
             try:
                 await admin_cache.refresh(bot, chat_id)
             except Exception:
                 logger.exception("Sweep admin kesh yuklanmadi chat=%s", chat_id)
+        # Huquqlar (can_delete) fonda yangilanadi
+        relay_spawn(refresh_all_meta(bot))
         sources = settings.resolved_source_group_ids
         logger.info(
             "Relay tayyor: main=%s sources=%s sweep=%s dedup_min=%s",
-            settings.resolved_main_group_id,
+            _main_id(),
             "ALL" if sources is None else sources,
-            sorted(settings.resolved_sweep_group_ids),
+            sorted(sweep_ids),
             settings.dedup_minutes,
         )
     except Exception:

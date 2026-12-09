@@ -127,13 +127,20 @@ async def on_bot_chat_member(event: ChatMemberUpdated) -> None:
                 g.flag_relay_source = not is_main
                 g.flag_driver_posts = not is_main
                 g.flag_auto_posts = not is_main
-                g.flag_delete_original = (
-                    event.chat.id in settings.resolved_sweep_group_ids
+                # Yangi admin bo'lganda: "o'chir" huquqi bo'lsa sweep yoqiladi.
+                # Keyingi huquq o'zgarishlari panel sozlamasini bosmaydi.
+                was_admin = event.old_chat_member.status in {"administrator", "creator"}
+                can_del = bool(
+                    event.new_chat_member.status == "creator"
+                    or getattr(event.new_chat_member, "can_delete_messages", False)
                 )
+                if not was_admin:
+                    g.flag_delete_original = can_del and not is_main
             elif is_admin and is_ch:
+                # Kanal: haydovchi e'loni + reklama; relay yo'q
                 g.flag_relay_source = False
-                g.flag_driver_posts = False
-                g.flag_auto_posts = False
+                g.flag_driver_posts = True
+                g.flag_auto_posts = True
                 g.flag_delete_original = False
             # #region agent log
             try:
@@ -176,10 +183,8 @@ async def on_bot_chat_member(event: ChatMemberUpdated) -> None:
 
 @router.chat_member()
 async def on_chat_member(event: ChatMemberUpdated) -> None:
-    """Admin o'zgarsa sweep keshini yangilaydi."""
+    """Admin o'zgarsa sweep keshini yangilaydi (barcha guruhlarda)."""
     if event.chat.type not in {"group", "supergroup"}:
-        return
-    if event.chat.id not in settings.resolved_sweep_group_ids:
         return
     from bot.relay.admins import admin_cache
 

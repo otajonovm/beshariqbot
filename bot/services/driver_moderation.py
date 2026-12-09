@@ -29,6 +29,9 @@ async def soft_delete_driver(session: AsyncSession, driver: Driver) -> Driver:
     driver.kicked_at = utcnow()
     await stop_driver_activity(session, driver.telegram_id)
     await session.flush()
+    from bot.relay.drivers import driver_cache
+
+    driver_cache.mark(driver.telegram_id, False)
     return driver
 
 
@@ -41,6 +44,9 @@ async def restore_driver(session: AsyncSession, driver: Driver) -> Driver:
         pass
     driver.block_reason = None
     await session.flush()
+    from bot.relay.drivers import driver_cache
+
+    driver_cache.mark(driver.telegram_id, True)
     return driver
 
 

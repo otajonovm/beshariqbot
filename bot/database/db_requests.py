@@ -246,6 +246,9 @@ async def submit_driver_application(
     )
     session.add(driver)
     await session.flush()
+    from bot.relay.drivers import driver_cache
+
+    driver_cache.mark(telegram_id, True)
     return driver, True
 
 
@@ -298,6 +301,9 @@ async def create_driver(
     )
     session.add(driver)
     await session.flush()
+    from bot.relay.drivers import driver_cache
+
+    driver_cache.mark(telegram_id, True)
     return driver
 
 
@@ -310,6 +316,9 @@ async def approve_driver(session: AsyncSession, telegram_id: int) -> Driver | No
     driver.status = DriverStatus.ACTIVE.value
     driver.kicked_at = None
     await session.flush()
+    from bot.relay.drivers import driver_cache
+
+    driver_cache.mark(telegram_id, True)
     return driver
 
 
@@ -321,6 +330,9 @@ async def reject_driver(session: AsyncSession, telegram_id: int) -> Driver | Non
         return driver
     driver.status = DriverStatus.REJECTED.value
     await session.flush()
+    from bot.relay.drivers import driver_cache
+
+    driver_cache.mark(telegram_id, False)
     return driver
 
 
