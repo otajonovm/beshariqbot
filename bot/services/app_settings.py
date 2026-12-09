@@ -46,6 +46,8 @@ SETTING_DEFAULTS: dict[str, Any] = {
     "ad_main_group_enabled": False,  # 426 Global alohida
     "ad_active_from": "07:00",
     "ad_active_to": "23:00",
+    # True = 24/7 (kun-tun), faol soat cheklovi yo'q
+    "ad_round_the_clock": False,
     "ad_last_sent_at": "",
     "ad_all_admin_groups_v1": False,  # bir martalik: barcha guruhlarda reklama ON
     "ad_main_off_v1": False,  # bir martalik: 426 Global reklama OFF
@@ -68,7 +70,7 @@ AD_INTERVAL_CHOICES: tuple[int, ...] = (
     86400,   # 24 soat
 )
 
-# Davomiylik: 0 = doimiy
+# Davomiylik: 0 = doimiy (faol soatlarda); 24/7 alohida flag
 AD_DURATION_CHOICES: tuple[int, ...] = (0, 3600, 7200, 10800)
 
 _cache: dict[str, Any] = {}
@@ -155,7 +157,11 @@ def format_interval_human(sec: int) -> str:
     return f"{h} soat"
 
 
-def format_duration_human(sec: int) -> str:
+def format_duration_human(sec: int, *, round_the_clock: bool | None = None) -> str:
+    if round_the_clock is None:
+        round_the_clock = bool(get_cached("ad_round_the_clock", False))
+    if round_the_clock:
+        return "24/7 (kun-tun)"
     if not sec:
         return "Doimiy (faol soatlarda)"
     return format_interval_human(sec)
@@ -170,6 +176,7 @@ def ad_config() -> dict[str, Any]:
     text = str(get_cached("ad_text") or DEFAULT_AD_CAPTION)
     if not text.strip():
         text = DEFAULT_AD_CAPTION
+    round_the_clock = bool(get_cached("ad_round_the_clock", False))
     return {
         "enabled": bool(get_cached("ad_enabled", False)),
         "text": text,
@@ -183,6 +190,7 @@ def ad_config() -> dict[str, Any]:
         "main_group_enabled": bool(get_cached("ad_main_group_enabled", False)),
         "active_from": str(get_cached("ad_active_from") or "07:00"),
         "active_to": str(get_cached("ad_active_to") or "23:00"),
+        "round_the_clock": round_the_clock,
         "last_sent_at": str(get_cached("ad_last_sent_at") or ""),
     }
 

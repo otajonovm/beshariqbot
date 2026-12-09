@@ -915,7 +915,10 @@ async def _show_ad_menu(callback: CallbackQuery, session: AsyncSession) -> None:
         admin_ads_menu_kb(
             enabled=cfg["enabled"],
             interval_label=app_settings.format_interval_human(cfg["interval_sec"]),
-            duration_label=app_settings.format_duration_human(cfg["duration_sec"]),
+            duration_label=app_settings.format_duration_human(
+                cfg["duration_sec"],
+                round_the_clock=cfg.get("round_the_clock"),
+            ),
         ),
     )
 
@@ -989,8 +992,22 @@ async def adm_ad_duration(callback: CallbackQuery) -> None:
 
 @router.callback_query(F.data.startswith("adm:ad:dur:"))
 async def adm_ad_dur(callback: CallbackQuery, session: AsyncSession) -> None:
-    sec = int((callback.data or "").rsplit(":", 1)[-1])
+    raw = (callback.data or "").rsplit(":", 1)[-1]
+    # 24/7: muddatsiz + tungi soatlarda ham yuboriladi
+    if raw == "24x7":
+        await app_settings.set_setting(session, "ad_duration_sec", 0)
+        await app_settings.set_setting(session, "ad_ends_at", "")
+        await app_settings.set_setting(session, "ad_round_the_clock", True)
+        await app_settings.set_setting(session, "ad_active_from", "00:00")
+        await app_settings.set_setting(session, "ad_active_to", "23:59")
+        await session.commit()
+        await _show_ad_menu(callback, session)
+        await callback.answer("24/7 yoqildi.")
+        return
+
+    sec = int(raw)
     await app_settings.set_setting(session, "ad_duration_sec", sec)
+    await app_settings.set_setting(session, "ad_round_the_clock", False)
     cfg = app_settings.ad_config()
     if cfg["enabled"] and sec > 0:
         ends = datetime.now(TZ) + timedelta(seconds=sec)
@@ -1144,6 +1161,8 @@ async def adm_ad_window_save(message: Message, state: FSMContext, session: Async
         return
     await app_settings.set_setting(session, "ad_active_from", m.group(1))
     await app_settings.set_setting(session, "ad_active_to", m.group(2))
+    # Qo'lda soat oralig'i — 24/7 rejimini o'chiradi
+    await app_settings.set_setting(session, "ad_round_the_clock", False)
     await session.commit()
     await state.clear()
     await message.answer("✅ Vaqt saqlandi.")

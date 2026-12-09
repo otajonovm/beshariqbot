@@ -12,7 +12,7 @@ from bot.database.models import AdClick, Base, BotGroup
 from bot.services import app_settings as apps
 from bot.services import bot_ads
 from bot.services.chat_rate_limit import chat_send_count, wait_chat_slot
-from bot.keyboards.inline_kb import admin_ad_interval_kb, admin_ads_menu_kb
+from bot.keyboards.inline_kb import admin_ad_duration_kb, admin_ad_interval_kb, admin_ads_menu_kb
 
 
 TZ = ZoneInfo("Asia/Tashkent")
@@ -97,10 +97,21 @@ def test_ad_keyboard_dispatcher_optional():
 def test_active_window():
     apps._cache["ad_active_from"] = "07:00"
     apps._cache["ad_active_to"] = "23:00"
+    apps._cache["ad_round_the_clock"] = False
     noon = datetime(2026, 5, 1, 12, 0, tzinfo=TZ)
     night = datetime(2026, 5, 1, 3, 0, tzinfo=TZ)
     assert bot_ads.in_active_window(noon) is True
     assert bot_ads.in_active_window(night) is False
+
+
+def test_round_the_clock_ignores_window():
+    apps._cache["ad_active_from"] = "07:00"
+    apps._cache["ad_active_to"] = "23:00"
+    apps._cache["ad_round_the_clock"] = True
+    night = datetime(2026, 5, 1, 3, 0, tzinfo=TZ)
+    assert bot_ads.in_active_window(night) is True
+    assert apps.format_duration_human(0, round_the_clock=True) == "24/7 (kun-tun)"
+    assert apps.format_duration_human(0, round_the_clock=False) == "Doimiy (faol soatlarda)"
 
 
 def test_admin_interval_kb_has_many_options():
@@ -109,6 +120,17 @@ def test_admin_interval_kb_has_many_options():
     assert any("30 s" in t or t == "30 s" for t in labels)
     assert any("1 min" in t for t in labels)
     assert any("1 soat" in t for t in labels)
+
+
+def test_admin_duration_kb_has_24x7():
+    kb = admin_ad_duration_kb()
+    labels = [b.text for row in kb.inline_keyboard for b in row]
+    callbacks = [b.callback_data for row in kb.inline_keyboard for b in row]
+    assert any("24/7" in (t or "") for t in labels)
+    assert "adm:ad:dur:24x7" in callbacks
+    assert "adm:ad:dur:3600" in callbacks
+    assert "adm:ad:dur:7200" in callbacks
+    assert "adm:ad:dur:10800" in callbacks
 
 
 def test_ads_menu_has_required_buttons():

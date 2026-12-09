@@ -562,6 +562,12 @@ def admin_ad_duration_kb() -> InlineKeyboardMarkup:
         inline_keyboard=[
             [
                 InlineKeyboardButton(
+                    text="🌐 24/7 (kun-tun)",
+                    callback_data="adm:ad:dur:24x7",
+                )
+            ],
+            [
+                InlineKeyboardButton(
                     text="Doimiy (faol soatlarda)",
                     callback_data="adm:ad:dur:0",
                 )

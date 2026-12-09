@@ -116,6 +116,9 @@ def _parse_hhmm(value: str) -> tuple[int, int]:
 
 def in_active_window(now: datetime | None = None) -> bool:
     cfg = app_settings.ad_config()
+    # 24/7 rejimi — soat cheklovisiz
+    if cfg.get("round_the_clock"):
+        return True
     now = now or datetime.now(TZ)
     if now.tzinfo is None:
         now = now.replace(tzinfo=TZ)
@@ -491,13 +494,23 @@ def status_summary_text(*, group_count: int = 0) -> str:
             pass
     banner = "bor" if (cfg["photo_file_id"] or BANNER_PATH.is_file()) else "yo'q"
     text_preview = (cfg["text"] or "").replace("\n", " ")[:80]
+    duration = app_settings.format_duration_human(
+        cfg["duration_sec"],
+        round_the_clock=cfg.get("round_the_clock"),
+    )
+    ends_note = ""
+    if cfg["duration_sec"] and cfg["enabled"] and not cfg.get("round_the_clock"):
+        ends_note = f" (tugash: {ends_s})"
+    if cfg.get("round_the_clock"):
+        hours_line = "Faol soatlar: <b>24/7</b>"
+    else:
+        hours_line = f"Faol soatlar: {cfg['active_from']}–{cfg['active_to']}"
     return (
         f"📣 <b>Reklama</b>\n\n"
         f"Holat: {on}\n"
         f"Interval: <b>{app_settings.format_interval_human(cfg['interval_sec'])}</b>\n"
-        f"Davomiylik: <b>{app_settings.format_duration_human(cfg['duration_sec'])}</b>"
-        + (f" (tugash: {ends_s})" if cfg["duration_sec"] and cfg["enabled"] else "")
-        + f"\nFaol soatlar: {cfg['active_from']}–{cfg['active_to']}\n"
+        f"Davomiylik: <b>{duration}</b>{ends_note}\n"
+        f"{hours_line}\n"
         f"Banner: {banner}\n"
         f"Matn: <i>{text_preview}</i>\n"
         f"Guruh/kanallar: <b>{group_count}</b>\n"
