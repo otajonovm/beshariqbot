@@ -104,6 +104,7 @@ def test_driver_posts_skip_426_global_include_others():
     primary = -1003956911813
     assert primary not in targets
     assert -1004421198641 in targets
+    assert -1001418149211 in targets
     for cid in raw.settings.group_ids:
         if cid == primary:
             assert cid not in targets

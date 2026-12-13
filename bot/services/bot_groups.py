@@ -119,6 +119,22 @@ async def ensure_known_groups(session: AsyncSession) -> None:
         ch.flag_relay_source = False
         ch.can_post = True
         await app_settings.set_setting(session, "driver_posts_channel_v1", True)
+    # Bir martalik: yangi guruh (-1001418149211) — haydovchi e'lonlari ON
+    new_group_id = -1001418149211
+    if not app_settings.get_cached("driver_posts_group_1418149211_v1"):
+        ng = await upsert_group(
+            session,
+            new_group_id,
+            title="",
+            approved=True,
+            chat_type="supergroup",
+        )
+        if not ng.is_main:
+            ng.flag_driver_posts = True
+            ng.flag_auto_posts = True
+            ng.flag_bot_ads = True
+            ng.flag_relay_source = True
+        await app_settings.set_setting(session, "driver_posts_group_1418149211_v1", True)
     # Bir martalik: oddiy guruhlarda "o'chirib → asosiy guruhga" yoqilsin
     # (bot o'chira olmaydigan guruhlar chiqarib tashlanadi).
     if not app_settings.get_cached("sweep_all_groups_v1"):
