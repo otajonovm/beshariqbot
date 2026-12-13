@@ -276,7 +276,12 @@ async def refresh_all_meta(bot: Bot) -> None:
 
 
 def driver_post_chat_ids(groups: list[BotGroup] | None, *, auto: bool = False) -> list[int]:
-    """Haydovchi / avto e'lon guruh + kanallar (asosiy hub emas, can_post)."""
+    """Haydovchi / avto e'lon guruh + kanallar (asosiy hub emas, can_post).
+
+    DB guruhlari bor bo'lsa — faqat flag_driver_posts / flag_auto_posts.
+    Yangi guruh bot admin bo'lganda flag ON bo'ladi → e'lon shu yerga ham ketadi.
+    DB bo'sh bo'lsagina env (SUPERGROUP_IDS) fallback.
+    """
     if not groups:
         return list(settings.resolved_driver_post_group_ids)
     out: list[int] = []
@@ -293,8 +298,7 @@ def driver_post_chat_ids(groups: list[BotGroup] | None, *, auto: bool = False) -
         if not auto and not g.flag_driver_posts:
             continue
         out.append(g.chat_id)
-    # Fallback faqat hali DB da hech narsa yo'q bo'lsa
-    return out or list(settings.resolved_driver_post_group_ids)
+    return out
 
 
 def relay_source_ids(groups: list[BotGroup] | None) -> list[int] | None:

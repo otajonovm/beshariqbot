@@ -18,8 +18,11 @@ class GroupPolicy:
     is_channel: bool = False
     relay: bool = True
     delete: bool = False
+    driver_posts: bool = True
+    auto_posts: bool = True
     # None = hali bilmaymiz (o'chirib ko'ramiz); False = huquq yo'q
     can_delete: bool | None = None
+    can_post: bool | None = None
 
 
 _policies: dict[int, GroupPolicy] = {}
@@ -36,7 +39,10 @@ def put(row: Any) -> GroupPolicy:
         is_channel=(getattr(row, "chat_type", "") or "") == "channel",
         relay=bool(row.flag_relay_source),
         delete=bool(row.flag_delete_original),
+        driver_posts=bool(getattr(row, "flag_driver_posts", True)),
+        auto_posts=bool(getattr(row, "flag_auto_posts", True)),
         can_delete=row.can_delete,
+        can_post=getattr(row, "can_post", None),
     )
     _policies[policy.chat_id] = policy
     if policy.can_delete is False:
@@ -113,3 +119,25 @@ def relay_enabled(chat_id: int) -> bool | None:
     if policy is None:
         return None
     return policy.approved and policy.relay and not policy.is_main and not policy.is_channel
+
+
+def driver_post_ids(*, auto: bool = False) -> list[int] | None:
+    """Haydovchi / avto e'lon targetlari (DB keshi).
+
+    None — kesh bo'sh, chaqiruvchi env fallback ishlatadi.
+    Bo'sh ro'yxat — kesh bor, lekin hech qaysi guruhda flag yo'q.
+    """
+    if not _policies:
+        return None
+    out: list[int] = []
+    for policy in _policies.values():
+        if not policy.approved or policy.is_main:
+            continue
+        if policy.can_post is False:
+            continue
+        if auto and not policy.auto_posts:
+            continue
+        if not auto and not policy.driver_posts:
+            continue
+        out.append(policy.chat_id)
+    return out

@@ -166,6 +166,14 @@ async def on_bot_chat_member(event: ChatMemberUpdated) -> None:
             # #endregion
             await refresh_group_meta(event.bot, session, event.chat.id)
             await session.commit()
+            # Qayta qo'shilganda e'lon targetidan chiqarilgan bo'lsa — qaytarish
+            if is_admin:
+                try:
+                    from bot.services.driver_raw_post import clear_unreachable_chat
+
+                    clear_unreachable_chat(event.chat.id)
+                except Exception:
+                    pass
     except Exception:
         logger.exception("Yangi %s DB ga yozilmadi", kind)
 

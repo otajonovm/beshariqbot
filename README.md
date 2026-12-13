@@ -114,7 +114,7 @@ Eski panel («📢 E'lon berish» wizard) o'z holicha ishlayveradi. Qo'shimcha s
 1. Tasdiqlangan (`active`) haydovchi bot **lichkasiga** o'z e'lon matnini yozadi yoki boshqa chatdan **forward** / copy-paste qiladi (rasm + caption ham bo'ladi).
 2. Bot matnni buzmaydi: asl matn saqlanadi, pastiga ixtiyoriy telefon/`@username` va «Bot orqali» qo'shilishi mumkin.
 3. Standart holatda oldindan ko'rish chiqadi: **✅ Hamma guruhlarga yuborish** / **❌ Bekor qilish**. Tasdiqlanmasa guruhga chiqmaydi.
-4. Tasdiqdan keyin **ulangan barcha guruhlarga** (426. Global dan tashqari) yuboriladi. **426. Global** — faqat yo'lovchi/taksi hub; haydovchi e'loni u yerga tushmaydi.
+4. Tasdiqdan keyin **bot admin bo'lgan barcha guruh/kanallarga** (426. Global dan tashqari) yuboriladi — `/admin` → 👥 Guruhlar → **Haydovchi e'lonlari** flagi yoqiq bo'lganlarga. Yangi guruhga botni admin qilsangiz, flag default **ON** (reklama kabi). **426. Global** — faqat yo'lovchi/taksi hub; haydovchi e'loni u yerga tushmaydi.
 5. Oxirida: `Yuborildi: N ta guruh` (+ xato bo'lgan guruhlar).
 6. Soatlik spam limati ixtiyoriy: `DRIVER_POST_LIMIT_PER_HOUR` (standart `0` = limit yo‘q).
 7. Tez takrorlash: **🔁 Oxirgi e'lonni takrorlash**.
@@ -125,7 +125,7 @@ Eski panel («📢 E'lon berish» wizard) o'z holicha ishlayveradi. Qo'shimcha s
 | --- | --- |
 | `DRIVER_RAW_CONFIRM` | `true` (standart) — preview; `false` — darhol yuborish |
 | `DRIVER_POST_LIMIT_PER_HOUR` | Soatiga nechta xom e'lon. `0` = limit yo‘q (standart). Masalan `20` — soatiga 20 ta |
-| `DRIVER_POST_GROUP_IDS` | Bo'sh = barcha `SUPERGROUP_IDS` minus **426. Global** |
+| `DRIVER_POST_GROUP_IDS` | Faqat DB guruhlari bo'sh bo'lganda fallback. Bo'sh = `SUPERGROUP_IDS` minus **426. Global** |
 
 Mavjud haydovchilar qayta ro'yxatdan o'tkazilmaydi; yetishmasa faqat bo'sh maydon so'raladi.
 
