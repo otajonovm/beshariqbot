@@ -395,7 +395,12 @@ class Order(Base):
     def detail_display(self) -> str:
         if self.order_type == OrderType.PARCEL.value:
             return self.cargo_description or "Pochta"
-        return self.seats or "—"
+        parts: list[str] = []
+        if self.seats:
+            parts.append(self.seats)
+        if self.departure_time:
+            parts.append(self.departure_time)
+        return " · ".join(parts) if parts else ""
 
     def icon(self) -> str:
         return "📦" if self.order_type == OrderType.PARCEL.value else "🚖"
@@ -438,19 +443,27 @@ class Order(Base):
             if reactivated
             else f"{self.icon()} <b>Yangi buyurtma! (#{self.id})</b>"
         )
-        return (
-            f"{header}\n"
-            f"📍 <b>Yo'nalish:</b> {self.direction_display()}\n"
-            f"{self.detail_icon()} <b>Tafsilot:</b> {self.detail_display()}\n"
-            f"⚠️ <i>Aloqaga chiqish uchun buyurtmani qabul qiling.</i>"
-        )
+        lines = [
+            header,
+            f"📍 <b>Yo'nalish:</b> {self.direction_display()}",
+        ]
+        detail = self.detail_display()
+        if detail:
+            lines.append(f"{self.detail_icon()} <b>Tafsilot:</b> {detail}")
+        if self.order_type == OrderType.TAXI.value:
+            lines.append(f"📞 <b>Telefon:</b> <code>{self.phone}</code>")
+        lines.append("⚠️ <i>Aloqaga chiqish uchun buyurtmani qabul qiling.</i>")
+        return "\n".join(lines)
 
     def to_claimed_group_text(self, driver_name: str) -> str:
-        return (
-            f"✅ Buyurtmani <b>{driver_name}</b> qabul qildi (#{self.id})\n"
-            f"📍 {self.direction_display()}\n"
-            f"{self.detail_icon()} {self.detail_display()}"
-        )
+        lines = [
+            f"✅ Buyurtmani <b>{driver_name}</b> qabul qildi (#{self.id})",
+            f"📍 {self.direction_display()}",
+        ]
+        detail = self.detail_display()
+        if detail:
+            lines.append(f"{self.detail_icon()} {detail}")
+        return "\n".join(lines)
 
     def to_confirmed_group_text(self, driver_name: str) -> str:
         return (
@@ -464,10 +477,14 @@ class Order(Base):
         if passenger:
             uname = f" @{passenger.username}" if passenger.username else ""
             passenger_line = f"\n👤 <b>Mijoz:</b> {passenger.full_name}{uname}"
+        detail = self.detail_display()
+        detail_line = (
+            f"\n{self.detail_icon()} <b>Tafsilot:</b> {detail}" if detail else ""
+        )
         return (
             f"{self.icon()} <b>Buyurtma sizniki! (#{self.id})</b>\n\n"
-            f"📍 <b>Yo'nalish:</b> {self.direction_display()}\n"
-            f"{self.detail_icon()} <b>Tafsilot:</b> {self.detail_display()}\n"
+            f"📍 <b>Yo'nalish:</b> {self.direction_display()}"
+            f"{detail_line}\n"
             f"📞 <b>Telefon:</b> <code>{self.phone}</code>"
             f"{passenger_line}\n\n"
             f"⚠️ <b>Diqqat:</b> Mijoz bilan bog'lanib, <b>3 daqiqa</b> ichida pastdagi "

@@ -8,6 +8,9 @@ BTN_PARCEL = "📦 Pochta yuborish"
 BTN_DRIVER = "🚘 Haydovchi sifatida ulanish"
 BTN_BECOME_DRIVER = "🚖 Haydovchi bo'lish"
 BTN_ANNOUNCE = "📢 E'lon berish"
+BTN_ANN_TAXI = "🚖 Yo'lovchi"
+BTN_ANN_PARCEL = "📦 Pochta"
+BTN_ANN_BOTH = "🚖📦 Yo'lovchi + pochta"
 BTN_REPEAT_LAST = "🔁 Oxirgi e'lonni takrorlash"
 BTN_AUTO_POST = "⏰ Avto-e'lon"
 BTN_AUTO_STOP = "⏹ To'xtatish"
@@ -57,6 +60,9 @@ RESERVED_PRIVATE_TEXTS = DRIVER_PANEL_TEXTS | AUTO_POST_WIZARD_TEXTS | {
     BTN_PARCEL,
     BTN_DRIVER,
     BTN_BECOME_DRIVER,
+    BTN_ANN_TAXI,
+    BTN_ANN_PARCEL,
+    BTN_ANN_BOTH,
     BTN_CANCEL,
     BTN_BACK,
     BTN_ABORT,
@@ -75,7 +81,41 @@ DIRECTION_BY_BTN = {
     BTN_TB: "tashkent_beshariq",
 }
 
+ANN_KIND_BY_BTN = {
+    BTN_ANN_TAXI: "taxi",
+    BTN_ANN_PARCEL: "parcel",
+    BTN_ANN_BOTH: "both",
+}
+
 DRIVER_START_BUTTONS = {BTN_DRIVER, BTN_BECOME_DRIVER}
+
+
+def announce_kind_kb() -> ReplyKeyboardMarkup:
+    return ReplyKeyboardMarkup(
+        keyboard=[
+            [KeyboardButton(text=BTN_ANN_TAXI)],
+            [KeyboardButton(text=BTN_ANN_PARCEL)],
+            [KeyboardButton(text=BTN_ANN_BOTH)],
+            [KeyboardButton(text=BTN_CANCEL)],
+        ],
+        resize_keyboard=True,
+    )
+
+
+def announce_seats_kb() -> ReplyKeyboardMarkup:
+    return ReplyKeyboardMarkup(
+        keyboard=[
+            [
+                KeyboardButton(text="1"),
+                KeyboardButton(text="2"),
+                KeyboardButton(text="3"),
+                KeyboardButton(text="4"),
+            ],
+            [KeyboardButton(text="Butun salon")],
+            [KeyboardButton(text=BTN_CANCEL)],
+        ],
+        resize_keyboard=True,
+    )
 
 
 def main_menu_kb() -> ReplyKeyboardMarkup:

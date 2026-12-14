@@ -29,7 +29,7 @@ from bot.keyboards.default_kb import (
     contact_kb,
     main_menu_kb,
 )
-from bot.keyboards.inline_kb import seats_kb, skip_photo_kb
+from bot.keyboards.inline_kb import skip_photo_kb
 from bot.relay.card import contact_url
 from bot.services.driver_card import normalize_uz_phone, phone_tel_url
 from bot.states.order_states import DriverAnnounce, ParcelOrder, TaxiOrder
@@ -78,8 +78,6 @@ async def _notify_passenger_dm_drivers(bot, session: AsyncSession, order) -> Non
     text = (
         f"🚕 <b>Yangi yo'lovchi so'rovi</b> (#{order.id})\n"
         f"📍 {order.direction_display()}\n"
-        f"🕐 {order.departure_time or '—'}\n"
-        f"👥 {order.seats or '—'}\n"
         f"📞 <code>{order.phone}</code>"
     )
     sent = 0
@@ -318,7 +316,10 @@ async def cancel_flow(message: Message, state: FSMContext) -> None:
     await _cancel_fsm(message, state)
 
 
-@router.message(F.text.in_({BTN_BT, BTN_TB}), ~StateFilter(DriverAnnounce.direction))
+@router.message(
+    F.text.in_({BTN_BT, BTN_TB}),
+    ~StateFilter(DriverAnnounce.direction, DriverAnnounce.kind),
+)
 async def on_direction_button(message: Message, state: FSMContext) -> None:
     direction = DIRECTION_BY_BTN[message.text or ""]
     label = _route_label(direction)
@@ -338,31 +339,11 @@ async def on_direction_button(message: Message, state: FSMContext) -> None:
     order_source = data.get("order_source")
     await state.clear()
     await state.update_data(direction=direction, order_source=order_source)
-    await state.set_state(TaxiOrder.departure)
+    await state.set_state(TaxiOrder.contact)
     await message.answer(
         f"🚖 Yo'nalish: <b>{label}</b>\n\n"
-        "Qachon ketasiz? Qisqa yozing (masalan: <i>Bugun 16:00</i> yoki <i>Hozir</i>).",
-        reply_markup=main_menu_kb(),
-    )
-
-
-@router.message(TaxiOrder.departure, F.text)
-async def taxi_departure(message: Message, state: FSMContext) -> None:
-    if message.text == BTN_CANCEL:
-        await _cancel_fsm(message, state)
-        return
-    text = (message.text or "").strip()
-    if len(text) < 2 or len(text) > 80:
-        await message.answer("Vaqtni 2–80 belgi orasida yozing.")
-        return
-    # Yo'nalish tugmalari bosilsa — qayta yo'nalish
-    if text in {BTN_BT, BTN_TB, BTN_PARCEL}:
-        return
-    await state.update_data(departure_time=text)
-    await state.set_state(TaxiOrder.seats)
-    await message.answer(
-        f"🕐 Vaqt: <b>{text}</b>\n\nNecha kishi ketadi?",
-        reply_markup=seats_kb(),
+        "Telefon raqamingizni yuboring:",
+        reply_markup=contact_kb(),
     )
 
 
@@ -376,25 +357,12 @@ async def start_parcel(message: Message, state: FSMContext) -> None:
     )
 
 
-@router.callback_query(TaxiOrder.seats, F.data.startswith("seats:"))
-async def taxi_seats(callback: CallbackQuery, state: FSMContext) -> None:
-    seats = (callback.data or "").split(":", 1)[1]
-    await state.update_data(seats=seats)
-    await state.set_state(TaxiOrder.contact)
-    await callback.message.edit_text(f"👥 Odam soni: <b>{seats}</b>")
-    await callback.message.answer(
-        "Aloqa uchun telefon raqamingizni yuboring:",
-        reply_markup=contact_kb(),
-    )
-    await callback.answer()
-
-
 @router.message(TaxiOrder.contact, F.contact)
 async def taxi_contact_btn(message: Message, state: FSMContext, session: AsyncSession) -> None:
     await _finish_taxi(message, state, session, contact_phone=message.contact.phone_number)
 
 
-@router.message(TaxiOrder.contact, F.text)
+@router.message(TaxiOrder.contact, F.text, ~F.text.in_({BTN_BT, BTN_TB, BTN_PARCEL}))
 async def taxi_contact_text(message: Message, state: FSMContext, session: AsyncSession) -> None:
     if message.text == BTN_CANCEL:
         await _cancel_fsm(message, state)
@@ -426,6 +394,13 @@ async def _finish_taxi(
 
     phone = _normalize_phone(contact_phone) or contact_phone
     data = await state.get_data()
+    if not data.get("direction"):
+        await state.clear()
+        await message.answer(
+            "Avval yo'nalishni tanlang:",
+            reply_markup=main_menu_kb(),
+        )
+        return
     # #region agent log
     agent_log(
         "H5",
@@ -434,7 +409,6 @@ async def _finish_taxi(
         {
             "user_id": user.id,
             "direction": data.get("direction"),
-            "has_seats": bool(data.get("seats")),
         },
     )
     # #endregion
@@ -446,8 +420,6 @@ async def _finish_taxi(
         passenger_id=user.id,
         direction=data["direction"],
         phone=phone,
-        seats=data.get("seats"),
-        departure_time=data.get("departure_time"),
         source=source if isinstance(source, str) else None,
     )
     await session.commit()

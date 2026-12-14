@@ -33,7 +33,11 @@ from bot.database.models import (
 )
 from bot.handlers.group import create_driver_invite_links, edit_group_card
 from bot.keyboards.default_kb import (
+    ANN_KIND_BY_BTN,
     BTN_ABORT,
+    BTN_ANN_BOTH,
+    BTN_ANN_PARCEL,
+    BTN_ANN_TAXI,
     BTN_ANNOUNCE,
     BTN_BACK,
     BTN_BT,
@@ -48,6 +52,8 @@ from bot.keyboards.default_kb import (
     DIRECTION_BY_BTN,
     DRIVER_START_BUTTONS,
     RESERVED_PRIVATE_TEXTS,
+    announce_kind_kb,
+    announce_seats_kb,
     cancel_kb,
     contact_kb,
     driver_panel_kb,
@@ -482,7 +488,61 @@ def _announce_direction_kb() -> "ReplyKeyboardMarkup":
     )
 
 
+def _announce_seed(kind: str, direction: str, seats: str) -> tuple[str, str | None]:
+    """E'lon matni + seats_hint. Kartada pochta/joy avtomatik chiqadi."""
+    origin, dest = DIRECTION_LABELS.get(direction, ("Beshariq", "Toshkent"))
+    route = f"{origin}dan {dest}ga"
+    if kind == "parcel":
+        return f"{route} pochta olamiz", None
+    seats_part = seats.strip() or "joy"
+    if seats_part.isdigit():
+        joy = f"{seats_part} joy bor"
+    elif "butun" in seats_part.lower() or "salon" in seats_part.lower():
+        joy = "butun salon"
+    else:
+        joy = f"{seats_part} joy bor" if "joy" not in seats_part.lower() else seats_part
+    if kind == "both":
+        return f"{route} {joy}, pochta olamiz", seats_part
+    return f"{route} {joy}", seats_part
+
+
+async def _after_announce_details(
+    message: Message,
+    state: FSMContext,
+    session: AsyncSession,
+    driver: Driver,
+) -> None:
+    """Joy/pochta tanlangach — vaqt so'rash yoki darhol e'lon."""
+    from bot.services.feature_flags import is_enabled
+
+    if not is_enabled("driver_ask_time"):
+        departure = normalize_departure(driver.last_departure_text or "") or (
+            resolve_template("now") or "Hozir yuryapman"
+        )
+        await _publish_wizard_announce(message, state, session, driver, departure)
+        return
+    await state.set_state(DriverAnnounce.departure)
+    await message.answer(
+        "🕐 Ketish vaqtini tanlang:",
+        reply_markup=departure_time_kb(driver.last_departure_text, prefix="adep"),
+    )
+
+
 async def _start_announce(message: Message, state: FSMContext) -> None:
+    await state.set_state(DriverAnnounce.kind)
+    await message.answer(
+        "E'lon turini tanlang:\n"
+        "• <b>Yo'lovchi</b> — bo'sh joy\n"
+        "• <b>Pochta</b> — yuk/pochta olish\n"
+        "• <b>Ikkalasi</b> — joy + pochta",
+        reply_markup=announce_kind_kb(),
+    )
+
+
+@router.message(DriverAnnounce.kind, F.text.in_(set(ANN_KIND_BY_BTN)))
+async def announce_kind(message: Message, state: FSMContext) -> None:
+    kind = ANN_KIND_BY_BTN[message.text or ""]
+    await state.update_data(announce_kind=kind)
     await state.set_state(DriverAnnounce.direction)
     await message.answer(
         "Yo'nalishni tanlang:",
@@ -490,14 +550,37 @@ async def _start_announce(message: Message, state: FSMContext) -> None:
     )
 
 
+@router.message(DriverAnnounce.kind, F.text == BTN_CANCEL)
+async def announce_kind_cancel(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    uid = message.from_user.id if message.from_user else None
+    await message.answer("Bekor qilindi.", reply_markup=_panel_kb(uid))
+
+
 @router.message(DriverAnnounce.direction, F.text.in_({BTN_BT, BTN_TB}))
-async def announce_direction(message: Message, state: FSMContext) -> None:
+async def announce_direction(message: Message, state: FSMContext, session: AsyncSession) -> None:
     direction = DIRECTION_BY_BTN[message.text or ""]
+    data = await state.get_data()
+    kind = data.get("announce_kind") or "taxi"
     await state.update_data(direction=direction)
+
+    if kind == "parcel":
+        user = message.from_user
+        if user is None:
+            return
+        driver = await get_driver(session, user.id)
+        if driver is None:
+            await state.clear()
+            await message.answer("Profil topilmadi.", reply_markup=main_menu_kb())
+            return
+        await state.update_data(free_seats="")
+        await _after_announce_details(message, state, session, driver)
+        return
+
     await state.set_state(DriverAnnounce.free_seats)
     await message.answer(
-        "Nechta bo'sh joy bor? (1–4 yoki «Butun salon»)",
-        reply_markup=cancel_kb(),
+        "Nechta bo'sh joy bor?",
+        reply_markup=announce_seats_kb(),
     )
 
 
@@ -517,7 +600,7 @@ async def announce_seats(message: Message, state: FSMContext, session: AsyncSess
         return
     seats = (message.text or "").strip()
     if len(seats) < 1 or len(seats) > 40:
-        await message.answer("Bo'sh joy sonini yozing (masalan: 2).")
+        await message.answer("Bo'sh joy sonini tanlang yoki yozing (masalan: 2).")
         return
     user = message.from_user
     if user is None:
@@ -535,19 +618,7 @@ async def announce_seats(message: Message, state: FSMContext, session: AsyncSess
             message.bot, async_session_maker, user.id, seats
         )
     await state.update_data(free_seats=seats)
-    from bot.services.feature_flags import is_enabled
-
-    if not is_enabled("driver_ask_time"):
-        departure = normalize_departure(driver.last_departure_text or "") or (
-            resolve_template("now") or "Hozir yuryapman"
-        )
-        await _publish_wizard_announce(message, state, session, driver, departure)
-        return
-    await state.set_state(DriverAnnounce.departure)
-    await message.answer(
-        "🕐 Ketish vaqtini tanlang:",
-        reply_markup=departure_time_kb(driver.last_departure_text, prefix="adep"),
-    )
+    await _after_announce_details(message, state, session, driver)
 
 
 async def _publish_wizard_announce(
@@ -560,6 +631,7 @@ async def _publish_wizard_announce(
     data = await state.get_data()
     direction = data.get("direction")
     seats = data.get("free_seats") or ""
+    kind = data.get("announce_kind") or "taxi"
     if not direction:
         await state.clear()
         await message.answer("Xatolik. Qaytadan urinib ko'ring.", reply_markup=_panel_kb(driver))
@@ -569,14 +641,12 @@ async def _publish_wizard_announce(
     await session.commit()
     driver.last_departure_text = departure
 
-    origin, dest = DIRECTION_LABELS.get(direction, ("Beshariq", "Toshkent"))
-    # Stil parser uchun qisqa matn (vaqt alohida ketadi)
-    seed = f"{origin}dan {dest}ga {seats} joy bor"
+    seed, seats_hint = _announce_seed(str(kind), str(direction), str(seats))
     payload = RawPayload(
         text=seed,
         photo_file_id=driver.photo_file_id,
         departure_text=departure,
-        seats_hint=str(seats),
+        seats_hint=seats_hint,
         direction=direction,
     )
 

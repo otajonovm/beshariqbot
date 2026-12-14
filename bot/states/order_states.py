@@ -4,8 +4,8 @@ from aiogram.fsm.state import State, StatesGroup
 
 
 class TaxiOrder(StatesGroup):
-    departure = State()
-    seats = State()
+    """Yo'lovchi taksi: faqat yo'nalish + telefon."""
+
     contact = State()
 
 
@@ -34,6 +34,9 @@ class DriverMissing(StatesGroup):
 
 
 class DriverAnnounce(StatesGroup):
+    """Haydovchi e'lon wizard: tur → yo'nalish → (joy) → (vaqt)."""
+
+    kind = State()
     direction = State()
     free_seats = State()
     departure = State()
