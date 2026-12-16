@@ -9,7 +9,7 @@ BTN_DRIVER = "🚘 Haydovchi sifatida ulanish"
 BTN_BECOME_DRIVER = "🚖 Haydovchi bo'lish"
 BTN_ANNOUNCE = "📢 E'lon berish"
 BTN_ANN_TAXI = "🚖 Yo'lovchi"
-BTN_ANN_PARCEL = "📦 Pochta"
+BTN_ANN_PARCEL = "📦 Faqat pochta"
 BTN_ANN_BOTH = "🚖📦 Yo'lovchi + pochta"
 BTN_REPEAT_LAST = "🔁 Oxirgi e'lonni takrorlash"
 BTN_AUTO_POST = "⏰ Avto-e'lon"
@@ -93,9 +93,9 @@ DRIVER_START_BUTTONS = {BTN_DRIVER, BTN_BECOME_DRIVER}
 def announce_kind_kb() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
         keyboard=[
+            [KeyboardButton(text=BTN_ANN_BOTH)],
             [KeyboardButton(text=BTN_ANN_TAXI)],
             [KeyboardButton(text=BTN_ANN_PARCEL)],
-            [KeyboardButton(text=BTN_ANN_BOTH)],
             [KeyboardButton(text=BTN_CANCEL)],
         ],
         resize_keyboard=True,

@@ -45,7 +45,6 @@ from bot.services.auto_post import (
     stop_and_notify,
 )
 from bot.services.departure import (
-    MAX_CUSTOM_LEN,
     normalize_departure,
     resolve_template,
     strip_departure_line,
@@ -274,7 +273,7 @@ async def auto_new_dep_cb(
     if code == "custom":
         await state.set_state(DriverAutoPost.new_custom_time)
         await callback.message.answer(
-            f"Ketish vaqtini yozing (max {MAX_CUSTOM_LEN} belgi):",
+            "Ketish vaqtini yozing:",
             reply_markup=cancel_kb(),
         )
         await callback.answer()
@@ -305,8 +304,8 @@ async def auto_new_custom_time(
     if message.text == BTN_CANCEL:
         return
     departure = normalize_departure(message.text or "")
-    if not departure or len(departure) > MAX_CUSTOM_LEN:
-        await message.answer(f"Vaqtni qisqaroq yozing (max {MAX_CUSTOM_LEN}).")
+    if not departure:
+        await message.answer("Ketish vaqtini matn bilan yozing.")
         return
     await state.update_data(ap_departure=departure)
     await _ask_interval(message, state)

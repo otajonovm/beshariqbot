@@ -75,7 +75,6 @@ from bot.keyboards.inline_kb import (
     raw_post_confirm_kb,
 )
 from bot.services.departure import (
-    MAX_CUSTOM_LEN,
     normalize_departure,
     resolve_template,
     strip_departure_line,
@@ -513,36 +512,14 @@ async def _after_announce_details(
     driver: Driver,
 ) -> None:
     """Joy/pochta tanlangach — vaqt so'rash yoki darhol e'lon."""
-    from bot.services.feature_flags import is_enabled
-
-    if not is_enabled("driver_ask_time"):
-        departure = normalize_departure(driver.last_departure_text or "") or (
-            resolve_template("now") or "Hozir yuryapman"
-        )
-        await _publish_wizard_announce(message, state, session, driver, departure)
-        return
     await state.set_state(DriverAnnounce.departure)
     await message.answer(
         "🕐 Ketish vaqtini tanlang:",
-        reply_markup=departure_time_kb(driver.last_departure_text, prefix="adep"),
+        reply_markup=departure_time_kb(prefix="adep"),
     )
 
 
 async def _start_announce(message: Message, state: FSMContext) -> None:
-    await state.set_state(DriverAnnounce.kind)
-    await message.answer(
-        "E'lon turini tanlang:\n"
-        "• <b>Yo'lovchi</b> — bo'sh joy\n"
-        "• <b>Pochta</b> — yuk/pochta olish\n"
-        "• <b>Ikkalasi</b> — joy + pochta",
-        reply_markup=announce_kind_kb(),
-    )
-
-
-@router.message(DriverAnnounce.kind, F.text.in_(set(ANN_KIND_BY_BTN)))
-async def announce_kind(message: Message, state: FSMContext) -> None:
-    kind = ANN_KIND_BY_BTN[message.text or ""]
-    await state.update_data(announce_kind=kind)
     await state.set_state(DriverAnnounce.direction)
     await message.answer(
         "Yo'nalishni tanlang:",
@@ -550,19 +527,10 @@ async def announce_kind(message: Message, state: FSMContext) -> None:
     )
 
 
-@router.message(DriverAnnounce.kind, F.text == BTN_CANCEL)
-async def announce_kind_cancel(message: Message, state: FSMContext) -> None:
-    await state.clear()
-    uid = message.from_user.id if message.from_user else None
-    await message.answer("Bekor qilindi.", reply_markup=_panel_kb(uid))
-
-
-@router.message(DriverAnnounce.direction, F.text.in_({BTN_BT, BTN_TB}))
-async def announce_direction(message: Message, state: FSMContext, session: AsyncSession) -> None:
-    direction = DIRECTION_BY_BTN[message.text or ""]
-    data = await state.get_data()
-    kind = data.get("announce_kind") or "taxi"
-    await state.update_data(direction=direction)
+@router.message(DriverAnnounce.kind, F.text.in_(set(ANN_KIND_BY_BTN)))
+async def announce_kind(message: Message, state: FSMContext, session: AsyncSession) -> None:
+    kind = ANN_KIND_BY_BTN[message.text or ""]
+    await state.update_data(announce_kind=kind)
 
     if kind == "parcel":
         user = message.from_user
@@ -581,6 +549,27 @@ async def announce_direction(message: Message, state: FSMContext, session: Async
     await message.answer(
         "Nechta bo'sh joy bor?",
         reply_markup=announce_seats_kb(),
+    )
+
+
+@router.message(DriverAnnounce.kind, F.text == BTN_CANCEL)
+async def announce_kind_cancel(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    uid = message.from_user.id if message.from_user else None
+    await message.answer("Bekor qilindi.", reply_markup=_panel_kb(uid))
+
+
+@router.message(DriverAnnounce.direction, F.text.in_({BTN_BT, BTN_TB}))
+async def announce_direction(message: Message, state: FSMContext) -> None:
+    direction = DIRECTION_BY_BTN[message.text or ""]
+    await state.update_data(direction=direction)
+    await state.set_state(DriverAnnounce.kind)
+    await message.answer(
+        "E'lon turini tanlang:\n"
+        "• <b>Yo'lovchi + pochta</b> — odam ham, pochta ham olaman\n"
+        "• <b>Yo'lovchi</b> — faqat odam\n"
+        "• <b>Faqat pochta</b> — odam olmayman",
+        reply_markup=announce_kind_kb(),
     )
 
 
@@ -709,7 +698,7 @@ async def announce_departure_cb(
     if code == "custom":
         await state.set_state(DriverAnnounce.custom_time)
         await callback.message.answer(
-            f"Ketish vaqtini yozing (max {MAX_CUSTOM_LEN} belgi):\n"
+            "Ketish vaqtini yozing:\n"
             "<i>Masalan: Bugun soat 18:00 da Beshariqdan</i>",
             reply_markup=cancel_kb(),
         )
@@ -749,7 +738,7 @@ async def announce_custom_time(
     departure = normalize_departure(message.text or "")
     if not departure:
         await message.answer(
-            f"1–{MAX_CUSTOM_LEN} belgi orasida yozing.",
+            "Ketish vaqtini matn bilan yozing.",
             reply_markup=cancel_kb(),
         )
         return
@@ -1043,7 +1032,7 @@ async def raw_departure_cb(
     if code == "custom":
         await state.set_state(DriverRawPost.custom_time)
         await callback.message.answer(
-            f"Ketish vaqtini yozing (max {MAX_CUSTOM_LEN} belgi):\n"
+            "Ketish vaqtini yozing:\n"
             "<i>Masalan: Bugun soat 18:00 da Beshariqdan</i>",
             reply_markup=cancel_kb(),
         )
@@ -1091,7 +1080,7 @@ async def raw_custom_time(
     departure = normalize_departure(message.text or "")
     if not departure:
         await message.answer(
-            f"1–{MAX_CUSTOM_LEN} belgi orasida yozing.",
+            "Ketish vaqtini matn bilan yozing.",
             reply_markup=cancel_kb(),
         )
         return
@@ -1607,7 +1596,7 @@ async def profile_time_cb(
     if code == "custom":
         await state.set_state(DriverProfileEdit.custom_time)
         await callback.message.answer(
-            f"Ketish vaqtini yozing (max {MAX_CUSTOM_LEN} belgi):",
+            "Ketish vaqtini yozing:",
             reply_markup=profile_edit_nav_kb(),
         )
         await callback.answer()
@@ -1649,7 +1638,7 @@ async def profile_time_custom(
     departure = normalize_departure(text)
     if not departure:
         await message.answer(
-            f"1–{MAX_CUSTOM_LEN} belgi orasida yozing.",
+            "Ketish vaqtini matn bilan yozing.",
             reply_markup=profile_edit_nav_kb(),
         )
         return

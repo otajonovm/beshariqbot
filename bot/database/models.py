@@ -140,7 +140,7 @@ class Driver(Base):
     seats_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     photo_file_id: Mapped[str | None] = mapped_column(String(256), nullable=True)
     # Oxirgi tanlangan ketish vaqti matni (e'lon shabloni)
-    last_departure_text: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    last_departure_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Ixtiyoriy default yo'nalish: beshariq_tashkent | tashkent_beshariq
     preferred_direction: Mapped[str | None] = mapped_column(String(32), nullable=True)
     # Oxirgi e'lon payload (restart uchun): text, photo, departure, seats, direction
@@ -321,7 +321,7 @@ class AutoPostSession(Base):
     # E'lon payload
     text: Mapped[str] = mapped_column(Text, default="")
     photo_file_id: Mapped[str | None] = mapped_column(String(256), nullable=True)
-    departure_text: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    departure_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     seats_hint: Mapped[str | None] = mapped_column(String(64), nullable=True)
     direction: Mapped[str | None] = mapped_column(String(32), nullable=True)
     # chat_id (str) -> message_id
@@ -729,7 +729,7 @@ async def init_db() -> None:
                 ("car_color", "VARCHAR(64)"),
                 ("seats_count", "INTEGER"),
                 ("photo_file_id", "VARCHAR(256)"),
-                ("last_departure_text", "VARCHAR(120)"),
+                ("last_departure_text", "TEXT"),
                 ("preferred_direction", "VARCHAR(32)"),
                 ("last_announce", "JSON" if dialect == "postgresql" else "TEXT"),
             ]
@@ -738,6 +738,23 @@ async def init_db() -> None:
                     sync_conn.execute(
                         text(f"ALTER TABLE drivers ADD COLUMN {col_name} {col_type}")
                     )
+
+            # Ketish vaqti matni limitsiz: VARCHAR(120) -> TEXT (faqat Postgres, idempotent).
+            if dialect == "postgresql":
+                insp = inspect(sync_conn)
+                for tbl, col in (
+                    ("drivers", "last_departure_text"),
+                    ("auto_post_sessions", "departure_text"),
+                ):
+                    try:
+                        info = {c["name"]: c for c in insp.get_columns(tbl)}
+                    except Exception:
+                        continue
+                    ctype = info.get(col, {}).get("type")
+                    if ctype is not None and getattr(ctype, "length", None):
+                        sync_conn.execute(
+                            text(f"ALTER TABLE {tbl} ALTER COLUMN {col} TYPE TEXT")
+                        )
 
             # To'lov / premium / soft-delete (idempotent).
             # payment_due_at birinchi marta qo'shilganda: mavjud haydovchilar

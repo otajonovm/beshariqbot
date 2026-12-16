@@ -700,17 +700,6 @@ def departure_time_kb(
 ) -> InlineKeyboardMarkup:
     """Ketish vaqti shablonlari. prefix: dep | adep | pdep (raw / announce / profile)."""
     rows: list[list[InlineKeyboardButton]] = []
-    last = (last_text or "").strip()
-    if last:
-        label = last if len(last) <= 28 else last[:25] + "..."
-        rows.append(
-            [
-                InlineKeyboardButton(
-                    text=f"💾 Oxirgisi: {label}",
-                    callback_data=f"{prefix}:last",
-                )
-            ]
-        )
     rows.extend(
         [
             [
@@ -718,16 +707,6 @@ def departure_time_kb(
                     text="Hozir yuryapman",
                     callback_data=f"{prefix}:now",
                 )
-            ],
-            [
-                InlineKeyboardButton(
-                    text="30 daqiqadan keyin",
-                    callback_data=f"{prefix}:30m",
-                ),
-                InlineKeyboardButton(
-                    text="1 soatdan keyin",
-                    callback_data=f"{prefix}:1h",
-                ),
             ],
             [
                 InlineKeyboardButton(
@@ -743,12 +722,6 @@ def departure_time_kb(
                 InlineKeyboardButton(
                     text="Ertaga ertalab",
                     callback_data=f"{prefix}:tmr",
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text="⏰ Hozirgi soatni qo'yish",
-                    callback_data=f"{prefix}:clock",
                 )
             ],
             [

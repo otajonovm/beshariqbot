@@ -12,8 +12,6 @@ except Exception:  # Windows / tzdata yo'q
     TASHKENT = timezone(timedelta(hours=5))
 
 DEPARTURE_PREFIX = "🕐 "
-MAX_CUSTOM_LEN = 80
-
 # callback suffix → matn
 DEPARTURE_TEMPLATES: dict[str, str] = {
     "now": "Hozir yuryapman",
@@ -36,7 +34,7 @@ def normalize_departure(text: str) -> str | None:
         return None
     if cleaned.startswith(DEPARTURE_PREFIX):
         cleaned = cleaned[len(DEPARTURE_PREFIX) :].strip()
-    if not cleaned or len(cleaned) > MAX_CUSTOM_LEN:
+    if not cleaned:
         return None
     return cleaned
 

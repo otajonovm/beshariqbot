@@ -6,7 +6,6 @@ from datetime import datetime, timezone
 
 from bot.database.models import Driver, DriverStatus
 from bot.services.departure import (
-    MAX_CUSTOM_LEN,
     apply_departure,
     has_departure_line,
     normalize_departure,
@@ -33,8 +32,24 @@ def test_templates_and_clock():
 def test_normalize_custom_and_limit():
     assert normalize_departure("  Bugun soat 18:00 da  ") == "Bugun soat 18:00 da"
     assert normalize_departure("🕐 Hozir yuryapman") == "Hozir yuryapman"
-    assert normalize_departure("x" * (MAX_CUSTOM_LEN + 1)) is None
+    long_text = "Bugun soat 18:00 da Beshariqdan, " * 20
+    assert normalize_departure(long_text) == long_text.strip()
     assert normalize_departure("") is None
+
+
+def test_departure_kb_is_compact():
+    from bot.keyboards.inline_kb import departure_time_kb
+
+    kb = departure_time_kb("Bugun soat 18:00 da Beshariqdan", prefix="adep")
+    data = {b.callback_data for row in kb.inline_keyboard for b in row}
+    assert data == {
+        "adep:now",
+        "adep:2h",
+        "adep:eve",
+        "adep:tmr",
+        "adep:custom",
+        "adep:cancel",
+    }
 
 
 def test_apply_departure_no_duplicate():
