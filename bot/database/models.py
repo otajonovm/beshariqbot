@@ -450,8 +450,7 @@ class Order(Base):
         detail = self.detail_display()
         if detail:
             lines.append(f"{self.detail_icon()} <b>Tafsilot:</b> {detail}")
-        if self.order_type == OrderType.TAXI.value:
-            lines.append(f"📞 <b>Telefon:</b> <code>{self.phone}</code>")
+        # Telefon guruhda ko'rinmaydi — faqat buyurtmani olgan haydovchiga lichkada.
         lines.append("⚠️ <i>Aloqaga chiqish uchun buyurtmani qabul qiling.</i>")
         return "\n".join(lines)
 
@@ -485,7 +484,8 @@ class Order(Base):
             f"{self.icon()} <b>Buyurtma sizniki! (#{self.id})</b>\n\n"
             f"📍 <b>Yo'nalish:</b> {self.direction_display()}"
             f"{detail_line}\n"
-            f"📞 <b>Telefon:</b> <code>{self.phone}</code>"
+            # <code> emas: oddiy matn Telegramda bosilganda qo'ng'iroq menyusini ochadi
+            f"📞 <b>Telefon:</b> {self.phone}"
             f"{passenger_line}\n\n"
             f"⚠️ <b>Diqqat:</b> Mijoz bilan bog'lanib, <b>3 daqiqa</b> ichida pastdagi "
             f"<b>«🟢 Ha, oldim»</b> tugmasini bosing!\n"

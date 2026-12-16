@@ -67,25 +67,53 @@ def claim_kb(order_id: int) -> InlineKeyboardMarkup:
     )
 
 
-def deal_kb(order_id: int) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text="🟢 Ha, oldim",
-                    callback_data=f"deal_ok:{order_id}",
-                    style="success",
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text="❌ Yo'q, kelisha olmadik",
-                    callback_data=f"deal_cancel:{order_id}",
-                    style="danger",
-                )
-            ],
+def deal_kb(
+    order_id: int,
+    *,
+    phone: str | None = None,
+    passenger_id: int | None = None,
+    passenger_username: str | None = None,
+) -> InlineKeyboardMarkup:
+    rows: list[list[InlineKeyboardButton]] = []
+    contact_row: list[InlineKeyboardButton] = []
+    if phone:
+        from bot.services.driver_card import normalize_uz_phone, phone_tel_url
+
+        e164 = normalize_uz_phone(phone)
+        if e164:
+            contact_row.append(
+                InlineKeyboardButton(text="📞 Qo'ng'iroq", url=phone_tel_url(e164))
+            )
+    if passenger_id:
+        from bot.relay.card import contact_url
+
+        contact_row.append(
+            InlineKeyboardButton(
+                text="✍️ Yozish",
+                url=contact_url(passenger_id, passenger_username),
+            )
+        )
+    if contact_row:
+        rows.append(contact_row)
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text="🟢 Ha, oldim",
+                callback_data=f"deal_ok:{order_id}",
+                style="success",
+            )
         ]
     )
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text="❌ Yo'q, kelisha olmadik",
+                callback_data=f"deal_cancel:{order_id}",
+                style="danger",
+            )
+        ]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def cancel_reason_kb(order_id: int) -> InlineKeyboardMarkup:

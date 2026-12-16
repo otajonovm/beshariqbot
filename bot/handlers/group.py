@@ -348,7 +348,12 @@ async def process_claim(
     from bot.debug_agent import agent_log
 
     try:
-        kb = deal_kb(order.id)
+        kb = deal_kb(
+            order.id,
+            phone=order.phone,
+            passenger_id=passenger.telegram_id if passenger else None,
+            passenger_username=passenger.username if passenger else None,
+        )
         # #region agent log
         agent_log(
             "H3",
@@ -410,6 +415,16 @@ async def process_claim(
                 )
                 # #endregion
         await set_order_claim_message(session, order.id, sent_msg.message_id)
+        # Telegram kontakt kartasi: bosilsa to'g'ridan-to'g'ri qo'ng'iroq/saqlash
+        try:
+            await bot.send_contact(
+                chat_id=user.id,
+                phone_number=order.phone,
+                first_name=(passenger.full_name if passenger and passenger.full_name else "Yo'lovchi")[:64],
+                reply_to_message_id=sent_msg.message_id,
+            )
+        except (TelegramBadRequest, TelegramForbiddenError):
+            logger.info("Kontakt kartasi yuborilmadi order=%s", order.id)
     except TelegramForbiddenError:
         # #region agent log
         agent_log(
