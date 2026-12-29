@@ -25,7 +25,14 @@ from bot.database.models import (
     utcnow,
 )
 
-ClaimResult = Literal["ok", "taken", "cooldown", "not_found"]
+ClaimResult = Literal[
+    "ok",
+    "taken",
+    "cooldown",
+    "not_found",
+    "expired",
+    "already_yours",
+]
 
 
 @dataclass(slots=True)
@@ -442,37 +449,55 @@ async def claim_order(
     """
     del full_name, username  # API mosligi uchun qoldirilgan
 
+    already_yours = False
     async with session.begin_nested():
         order = await session.get(Order, order_id, with_for_update=True)
         if order is None:
             return "not_found", None
-        if order.status != OrderStatus.PENDING.value:
+        if order.status == OrderStatus.CANCELLED.value:
+            return "expired", order
+        if (
+            order.status == OrderStatus.ACCEPTED.value
+            and order.driver_id == driver_id
+        ):
+            already_yours = True
+        elif order.status != OrderStatus.PENDING.value:
             return "taken", order
-        if driver_id in order.rejected_id_list():
+        elif driver_id in order.rejected_id_list():
             return "cooldown", order
-
-        now = utcnow()
-        result = await session.execute(
-            update(Order)
-            .where(
-                Order.id == order_id,
-                Order.status == OrderStatus.PENDING.value,
+        else:
+            now = utcnow()
+            result = await session.execute(
+                update(Order)
+                .where(
+                    Order.id == order_id,
+                    Order.status == OrderStatus.PENDING.value,
+                )
+                .values(
+                    status=OrderStatus.ACCEPTED.value,
+                    driver_id=driver_id,
+                    claimed_at=now,
+                    updated_at=now,
+                )
             )
-            .values(
-                status=OrderStatus.ACCEPTED.value,
-                driver_id=driver_id,
-                claimed_at=now,
-                updated_at=now,
-            )
-        )
-        if result.rowcount != 1:
-            await session.refresh(order)
-            return "taken", order
-
-        await session.refresh(order)
+            if result.rowcount != 1:
+                await session.refresh(order)
+                if (
+                    order.status == OrderStatus.ACCEPTED.value
+                    and order.driver_id == driver_id
+                ):
+                    already_yours = True
+                elif order.status == OrderStatus.CANCELLED.value:
+                    return "expired", order
+                else:
+                    return "taken", order
+            else:
+                await session.refresh(order)
 
     await session.commit()
     order = await get_order(session, order_id, with_relations=True)
+    if already_yours:
+        return "already_yours", order
     return "ok", order
 
 

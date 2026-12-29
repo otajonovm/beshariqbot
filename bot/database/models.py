@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 from datetime import UTC, datetime
 from enum import Enum
 from typing import Any
@@ -455,37 +456,49 @@ class Order(Base):
         return "\n".join(lines)
 
     def to_claimed_group_text(self, driver_name: str) -> str:
+        safe_name = html.escape(driver_name or "Haydovchi", quote=False)
         lines = [
-            f"✅ Buyurtmani <b>{driver_name}</b> qabul qildi (#{self.id})",
-            f"📍 {self.direction_display()}",
+            f"✅ Buyurtmani <b>{safe_name}</b> qabul qildi (#{self.id})",
+            f"📍 {html.escape(self.direction_display(), quote=False)}",
         ]
         detail = self.detail_display()
         if detail:
-            lines.append(f"{self.detail_icon()} {detail}")
+            lines.append(
+                f"{self.detail_icon()} {html.escape(detail, quote=False)}"
+            )
         return "\n".join(lines)
 
     def to_confirmed_group_text(self, driver_name: str) -> str:
+        safe_name = html.escape(driver_name or "Haydovchi", quote=False)
         return (
             f"✅ <b>Safar tasdiqlandi</b> (#{self.id})\n"
-            f"🚘 Haydovchi: {driver_name}\n"
-            f"📍 {self.direction_display()}"
+            f"🚘 Haydovchi: {safe_name}\n"
+            f"📍 {html.escape(self.direction_display(), quote=False)}"
         )
 
     def to_driver_private_text(self, passenger: User | None = None) -> str:
         passenger_line = ""
         if passenger:
-            uname = f" @{passenger.username}" if passenger.username else ""
-            passenger_line = f"\n👤 <b>Mijoz:</b> {passenger.full_name}{uname}"
+            raw_name = (passenger.full_name or "").strip() or "Yo'lovchi"
+            safe_name = html.escape(raw_name, quote=False)
+            uname = ""
+            if passenger.username:
+                uname = " @" + html.escape(passenger.username, quote=False)
+            passenger_line = f"\n👤 <b>Mijoz:</b> {safe_name}{uname}"
         detail = self.detail_display()
         detail_line = (
-            f"\n{self.detail_icon()} <b>Tafsilot:</b> {detail}" if detail else ""
+            f"\n{self.detail_icon()} <b>Tafsilot:</b> {html.escape(detail, quote=False)}"
+            if detail
+            else ""
         )
+        safe_phone = html.escape(self.phone or "—", quote=False)
+        safe_route = html.escape(self.direction_display(), quote=False)
         return (
             f"{self.icon()} <b>Buyurtma sizniki! (#{self.id})</b>\n\n"
-            f"📍 <b>Yo'nalish:</b> {self.direction_display()}"
+            f"📍 <b>Yo'nalish:</b> {safe_route}"
             f"{detail_line}\n"
             # <code> emas: oddiy matn Telegramda bosilganda qo'ng'iroq menyusini ochadi
-            f"📞 <b>Telefon:</b> {self.phone}"
+            f"📞 <b>Telefon:</b> {safe_phone}"
             f"{passenger_line}\n\n"
             f"⚠️ <b>Diqqat:</b> Mijoz bilan bog'lanib, <b>3 daqiqa</b> ichida pastdagi "
             f"<b>«🟢 Ha, oldim»</b> tugmasini bosing!\n"

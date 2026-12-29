@@ -7,7 +7,7 @@ import re
 
 from aiogram import F, Router
 from aiogram.exceptions import TelegramForbiddenError
-from aiogram.filters import CommandObject, CommandStart, StateFilter
+from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import (
     CallbackQuery,
@@ -19,7 +19,7 @@ from aiogram.types import (
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot.database.db_requests import create_order, get_driver, upsert_user
-from bot.database.models import DIRECTION_LABELS, DriverStatus, OrderType
+from bot.database.models import DIRECTION_LABELS, OrderType
 from bot.keyboards.default_kb import (
     BTN_BT,
     BTN_CANCEL,
@@ -195,117 +195,6 @@ def _route_label(direction: str) -> str:
 async def _cancel_fsm(message: Message, state: FSMContext) -> None:
     await state.clear()
     await message.answer("Amal bekor qilindi. Bosh menyu:", reply_markup=main_menu_kb())
-
-
-@router.message(CommandStart())
-async def cmd_start(
-    message: Message,
-    state: FSMContext,
-    session: AsyncSession,
-    command: CommandObject,
-) -> None:
-    await state.clear()
-    user = message.from_user
-    if user is None:
-        return
-    await upsert_user(
-        session,
-        telegram_id=user.id,
-        full_name=user.full_name,
-        username=user.username,
-    )
-    await session.commit()
-
-    # Guruhdagi "Buyurtmani olish" → t.me/bot?start=claim_123
-    # Ro'yxatdan o'tish shart emas — guruh a'zosi to'g'ridan-to'g'ri olishi mumkin.
-    payload = (command.args or "").strip()
-    # #region agent log
-    try:
-        from bot.debug_agent import agent_log
-
-        agent_log(
-            "H4",
-            "passenger.py:cmd_start",
-            "start",
-            {
-                "user_id": user.id,
-                "payload": payload[:40],
-                "chat_type": getattr(message.chat, "type", None),
-            },
-        )
-    except Exception:
-        pass
-    # #endregion
-    if payload.startswith("claim_"):
-        try:
-            order_id = int(payload.split("_", 1)[1])
-        except (ValueError, IndexError):
-            await message.answer("Noto'g'ri buyurtma havolasi.", reply_markup=main_menu_kb())
-            return
-        from bot.handlers.group import process_claim
-
-        result_text = await process_claim(
-            message.bot, session, order_id=order_id, user=user
-        )
-        await message.answer(result_text, reply_markup=main_menu_kb())
-        return
-
-    # Haydovchi e'lonidagi "Zakas berish" → t.me/bot?start=book_<driver_id>
-    if payload.startswith("book_"):
-        await _handle_driver_book(message, session, user, payload)
-        return
-
-    # Reklama deep link: t.me/bot?start=order
-    if payload == "order" or payload.startswith("order"):
-        from bot.services.bot_ads import record_ad_click
-
-        await record_ad_click(session, user.id)
-        await session.commit()
-        await state.update_data(order_source="ad")
-        await message.answer(
-            "🚕 <b>Taksi chaqirish</b>\n\nYo'nalishni tanlang:",
-            reply_markup=main_menu_kb(),
-        )
-        return
-
-    # Mavjud tasdiqlangan haydovchi — qayta ro'yxat YO'Q, darhol panel.
-    driver = await get_driver(session, user.id)
-    if driver is not None and driver.is_legacy_or_approved() and driver.is_access_valid():
-        from bot.handlers.driver import show_driver_panel
-
-        await message.answer(
-            "Assalomu alaykum!\n\n"
-            "E'lon matnini shu yerga yozing yoki forward qiling — "
-            "bot barcha guruhlarga yuboradi.\n"
-            "Yoki «📢 E'lon berish» tugmasidan foydalaning."
-        )
-        await show_driver_panel(message, driver)
-        return
-    if driver is not None and (
-        driver.is_soft_deleted() or driver.status == DriverStatus.BANNED.value
-    ):
-        await message.answer(
-            "⛔ Haydovchi profilingiz yopiq.\n\nYo'lovchi sifatida buyurtma berishingiz mumkin:",
-            reply_markup=main_menu_kb(),
-        )
-        return
-    if driver is not None and driver.status == DriverStatus.PENDING.value:
-        await message.answer(
-            "Assalomu alaykum!\n\n"
-            "⏳ Haydovchi arizangiz ko'rib chiqilmoqda.\n"
-            "Tasdiqlangach panel avtomatik ochiladi.\n\n"
-            "Hozircha yo'lovchi sifatida buyurtma berishingiz mumkin:",
-            reply_markup=main_menu_kb(),
-        )
-        return
-
-    await message.answer(
-        "Assalomu alaykum!\n\n"
-        "<b>Karvon Taxi: Beshariq — Toshkent</b>\n"
-        "Faqat taksi va pochta xizmati.\n\n"
-        "Yo'nalishni tanlang:",
-        reply_markup=main_menu_kb(),
-    )
 
 
 @router.message(F.text == BTN_CANCEL)

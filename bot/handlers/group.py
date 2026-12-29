@@ -14,6 +14,7 @@ from bot.config import settings
 from bot.database.db_requests import (
     claim_order,
     get_driver,
+    get_order,
     release_claim,
     set_group_posts,
     set_order_claim_message,
@@ -305,158 +306,295 @@ async def edit_group_card(
     order.set_posts_map(updated)
 
 
+def _privacy_blocked(exc: BaseException) -> bool:
+    text = str(exc).upper()
+    return "BUTTON_USER" in text or "USER_PRIVACY" in text
+
+
+def _deal_keyboard(order: Order, *, include_passenger_link: bool) -> InlineKeyboardMarkup:
+    passenger = order.passenger
+    return deal_kb(
+        order.id,
+        phone=order.phone,
+        passenger_id=(
+            passenger.telegram_id if include_passenger_link and passenger else None
+        ),
+        passenger_username=(
+            passenger.username if include_passenger_link and passenger else None
+        ),
+    )
+
+
+async def _send_claim_details(
+    bot: Bot,
+    session: AsyncSession,
+    order: Order,
+    user: User,
+    *,
+    trace_id: str,
+) -> None:
+    """Haydovchiga buyurtma kartasini yuboradi. Privacy tugmasi xatosida tugmasiz qayta urinadi."""
+    from bot.services.claim_guard import claim_log
+
+    private_text = order.to_driver_private_text(order.passenger)
+    kb = _deal_keyboard(order, include_passenger_link=True)
+    try:
+        sent_msg = await bot.send_message(
+            chat_id=user.id,
+            text=private_text,
+            reply_markup=kb,
+        )
+    except TelegramBadRequest as exc:
+        if not _privacy_blocked(exc):
+            raise
+        claim_log(
+            trace_id,
+            "deal_privacy_fallback",
+            order_id=order.id,
+            user_id=user.id,
+            error=type(exc).__name__,
+        )
+        kb = _deal_keyboard(order, include_passenger_link=False)
+        sent_msg = await bot.send_message(
+            chat_id=user.id,
+            text=private_text,
+            reply_markup=kb,
+        )
+    claim_log(
+        trace_id,
+        "deal_sent",
+        order_id=order.id,
+        user_id=user.id,
+        message_id=sent_msg.message_id,
+        telegram="ok",
+    )
+    if sent_msg.reply_markup is None:
+        try:
+            await bot.edit_message_reply_markup(
+                chat_id=user.id,
+                message_id=sent_msg.message_id,
+                reply_markup=kb,
+            )
+        except TelegramBadRequest:
+            logger.warning("deal_kb qayta qo'yilmadi order=%s", order.id)
+    await set_order_claim_message(session, order.id, sent_msg.message_id)
+    passenger = order.passenger
+    contact_name = "Yo'lovchi"
+    if passenger and passenger.full_name:
+        contact_name = passenger.full_name[:64]
+    try:
+        await bot.send_contact(
+            chat_id=user.id,
+            phone_number=order.phone,
+            first_name=contact_name,
+            reply_to_message_id=sent_msg.message_id,
+        )
+    except (TelegramBadRequest, TelegramForbiddenError):
+        logger.info("Kontakt kartasi yuborilmadi order=%s", order.id)
+
+
+async def _release_failed_claim(
+    bot: Bot,
+    session: AsyncSession,
+    order: Order,
+    user_id: int,
+) -> None:
+    await release_claim(session, order.id, user_id)
+    fresh = await get_order(session, order.id, with_relations=True)
+    if fresh is None:
+        return
+    await edit_group_card(
+        bot,
+        fresh,
+        fresh.to_group_text(),
+        reply_markup=claim_kb(fresh.id),
+    )
+    await set_group_posts(session, fresh.id, fresh.posts_map())
+    await session.commit()
+
+
 async def process_claim(
     bot: Bot,
     session: AsyncSession,
     *,
     order_id: int,
     user: User,
+    update_id: int | None = None,
+    payload: str | None = None,
 ) -> str:
     """
     Buyurtmani qabul qilish. Natija matni foydalanuvchiga ko'rsatiladi.
+    Bir order uchun parallel so'rovlar navbat bilan o'tadi.
     """
-    result, order = await claim_order(
-        session,
-        order_id,
-        user.id,
-        full_name=user.full_name or "",
-        username=user.username,
+    import time
+
+    from bot.services.claim_guard import claim_log, new_trace_id, order_lock
+
+    trace_id = new_trace_id()
+    started = time.perf_counter()
+    claim_log(
+        trace_id,
+        "start",
+        update_id=update_id,
+        user_id=user.id,
+        order_id=order_id,
+        payload=payload or f"claim_{order_id}",
     )
 
-    if result == "not_found":
-        return "Buyurtma topilmadi."
-    if result == "cooldown":
-        return (
-            "Siz bu buyurtmani avval o'z vaqtida tasdiqlamagansiz yoki bekor qilgansiz. "
-            "Boshqa haydovchilar olishi mumkin."
-        )
-    if result == "taken":
-        return "Kechirasiz, ushbu buyurtmani boshqa haydovchi oldi!"
-    if result != "ok" or order is None:
-        return "Xatolik. Qayta urinib ko'ring."
+    lock = await order_lock(order_id)
+    async with lock:
+        try:
+            driver = await get_driver(session, user.id)
+            if driver is not None and not driver.is_access_valid():
+                claim_log(
+                    trace_id,
+                    "driver_blocked",
+                    user_id=user.id,
+                    order_id=order_id,
+                    duration_ms=int((time.perf_counter() - started) * 1000),
+                )
+                return (
+                    "Profilingiz hozir buyurtma olishga ruxsat bermaydi. "
+                    "Admin bilan bog'laning."
+                )
 
-    driver = await get_driver(session, user.id)
-    driver_name = (
-        driver.full_name if driver and driver.full_name else (user.full_name or "Haydovchi")
-    )
-    await edit_group_card(bot, order, order.to_claimed_group_text(driver_name))
-    await set_group_posts(session, order.id, order.posts_map())
-    await session.commit()
+            result, order = await claim_order(
+                session,
+                order_id,
+                user.id,
+                full_name=user.full_name or "",
+                username=user.username,
+            )
+            claim_log(
+                trace_id,
+                "db_claim",
+                user_id=user.id,
+                order_id=order_id,
+                db=result,
+                status=getattr(order, "status", None),
+                driver_id=getattr(order, "driver_id", None),
+            )
 
-    passenger = order.passenger
-    private_text = order.to_driver_private_text(passenger)
-    from bot.debug_agent import agent_log
+            if result == "not_found":
+                return "Buyurtma topilmadi."
+            if result == "expired":
+                return "Bu buyurtma muddati tugagan yoki bekor qilingan."
+            if result == "cooldown":
+                return (
+                    "Siz bu buyurtmani avval o'z vaqtida tasdiqlamagansiz yoki bekor qilgansiz. "
+                    "Boshqa haydovchilar olishi mumkin."
+                )
+            if result == "taken":
+                return "Kechirasiz, ushbu buyurtmani boshqa haydovchi oldi!"
+            if result == "already_yours":
+                if order is None:
+                    return "Buyurtma topilmadi."
+                if order.claim_message_id:
+                    claim_log(
+                        trace_id,
+                        "idempotent_skip",
+                        user_id=user.id,
+                        order_id=order_id,
+                        duration_ms=int((time.perf_counter() - started) * 1000),
+                    )
+                    return (
+                        f"Bu buyurtma allaqachon sizda (#{order.id}). "
+                        "Tafsilotlar yuqorida yuborilgan."
+                    )
+                # Birinchi yuborish uzilgan: tafsilotni qayta yuboramiz, qayta biriktirmaymiz.
+                try:
+                    await _send_claim_details(
+                        bot, session, order, user, trace_id=trace_id
+                    )
+                except TelegramForbiddenError:
+                    return "Bot sizga lichka yozolmayapti. /start bosing va qayta urinib ko'ring."
+                except TelegramBadRequest:
+                    logger.exception("claim resend failed order=%s", order_id)
+                    return "Buyurtma ma'lumotini yuborib bo'lmadi. Qayta urinib ko'ring."
+                return f"✅ Buyurtma #{order.id} sizniki! Tafsilotlar yuqorida."
+            if result != "ok" or order is None:
+                return "Xatolik. Qayta urinib ko'ring."
 
-    try:
-        kb = deal_kb(
-            order.id,
-            phone=order.phone,
-            passenger_id=passenger.telegram_id if passenger else None,
-            passenger_username=passenger.username if passenger else None,
-        )
-        # #region agent log
-        agent_log(
-            "H3",
-            "group.py:process_claim",
-            "before_deal_send",
-            {
-                "order_id": order.id,
-                "user_id": user.id,
-                "kb_rows": len(kb.inline_keyboard),
-                "kb_dump": kb.model_dump(exclude_none=True),
-            },
-        )
-        # #endregion
-        sent_msg = await bot.send_message(
-            chat_id=user.id,
-            text=private_text,
-            reply_markup=kb,
-        )
-        # #region agent log
-        agent_log(
-            "H3",
-            "group.py:process_claim",
-            "after_deal_send",
-            {
-                "order_id": order.id,
-                "message_id": sent_msg.message_id,
-                "returned_markup": bool(sent_msg.reply_markup),
-                "returned_rows": (
-                    len(sent_msg.reply_markup.inline_keyboard)
-                    if sent_msg.reply_markup
-                    else 0
-                ),
-            },
-        )
-        # #endregion
-        if sent_msg.reply_markup is None:
+            driver_name = (
+                driver.full_name
+                if driver and driver.full_name
+                else (user.full_name or "Haydovchi")
+            )
+            prev_status = "pending"
+            await edit_group_card(bot, order, order.to_claimed_group_text(driver_name))
+            await set_group_posts(session, order.id, order.posts_map())
+            await session.commit()
+            claim_log(
+                trace_id,
+                "status_changed",
+                order_id=order.id,
+                user_id=user.id,
+                status_from=prev_status,
+                status_to=order.status,
+            )
+
             try:
-                await bot.edit_message_reply_markup(
-                    chat_id=user.id,
-                    message_id=sent_msg.message_id,
-                    reply_markup=kb,
+                await _send_claim_details(bot, session, order, user, trace_id=trace_id)
+            except TelegramForbiddenError:
+                claim_log(
+                    trace_id,
+                    "forbidden_dm",
+                    order_id=order.id,
+                    user_id=user.id,
+                    error="TelegramForbiddenError",
                 )
-                # #region agent log
-                agent_log(
-                    "H3",
-                    "group.py:process_claim",
-                    "deal_markup_reattached",
-                    {"order_id": order.id, "message_id": sent_msg.message_id},
-                )
-                # #endregion
+                await _release_failed_claim(bot, session, order, user.id)
+                return "Bot sizga lichka yozolmayapti. /start bosing va qayta urinib ko'ring."
             except TelegramBadRequest as exc:
-                logger.warning("deal_kb qayta qo'yilmadi order=%s", order.id)
-                # #region agent log
-                agent_log(
-                    "H3",
-                    "group.py:process_claim",
-                    "deal_markup_reattach_fail",
-                    {"order_id": order.id, "error": str(exc)[:200]},
+                claim_log(
+                    trace_id,
+                    "telegram_bad_request",
+                    order_id=order.id,
+                    user_id=user.id,
+                    error=type(exc).__name__,
                 )
-                # #endregion
-        await set_order_claim_message(session, order.id, sent_msg.message_id)
-        # Telegram kontakt kartasi: bosilsa to'g'ridan-to'g'ri qo'ng'iroq/saqlash
-        try:
-            await bot.send_contact(
-                chat_id=user.id,
-                phone_number=order.phone,
-                first_name=(passenger.full_name if passenger and passenger.full_name else "Yo'lovchi")[:64],
-                reply_to_message_id=sent_msg.message_id,
-            )
-        except (TelegramBadRequest, TelegramForbiddenError):
-            logger.info("Kontakt kartasi yuborilmadi order=%s", order.id)
-    except TelegramForbiddenError:
-        # #region agent log
-        agent_log(
-            "H4",
-            "group.py:process_claim",
-            "forbidden_dm",
-            {"order_id": order.id, "user_id": user.id},
-        )
-        # #endregion
-        await release_claim(session, order.id, user.id)
-        await edit_group_card(
-            bot,
-            order,
-            order.to_group_text(),
-            reply_markup=claim_kb(order.id),
-        )
-        await set_group_posts(session, order.id, order.posts_map())
-        await session.commit()
-        return "Bot sizga lichka yozolmayapti. /start bosing va qayta urinib ko'ring."
+                logger.exception("claim details send failed order=%s", order.id)
+                await _release_failed_claim(bot, session, order, user.id)
+                return "Buyurtma ma'lumotini yuborib bo'lmadi. Qayta urinib ko'ring."
 
-    if passenger:
-        try:
-            await bot.send_message(
-                passenger.telegram_id,
-                f"🚘 Haydovchi <b>{driver_name}</b> buyurtmangizni (#{order.id}) qabul qildi.\n"
-                "Tez orada siz bilan bog'lanadi.",
-            )
-        except TelegramForbiddenError:
-            logger.info("Mijoz %s botni bloklagan", passenger.telegram_id)
+            passenger = order.passenger
+            if passenger:
+                try:
+                    from html import escape
 
-    await _maybe_remind_profile(bot, session, user.id)
-    return f"✅ Buyurtma #{order.id} sizniki! Tafsilotlar yuqorida."
+                    safe_driver = escape(driver_name, quote=False)
+                    await bot.send_message(
+                        passenger.telegram_id,
+                        f"🚘 Haydovchi <b>{safe_driver}</b> buyurtmangizni (#{order.id}) qabul qildi.\n"
+                        "Tez orada siz bilan bog'lanadi.",
+                    )
+                except TelegramForbiddenError:
+                    logger.info("Mijoz botni bloklagan order=%s", order.id)
+
+            await _maybe_remind_profile(bot, session, user.id)
+            claim_log(
+                trace_id,
+                "done",
+                order_id=order.id,
+                user_id=user.id,
+                duration_ms=int((time.perf_counter() - started) * 1000),
+            )
+            return f"✅ Buyurtma #{order.id} sizniki! Tafsilotlar yuqorida."
+        except Exception:
+            claim_log(
+                trace_id,
+                "error",
+                order_id=order_id,
+                user_id=user.id,
+                duration_ms=int((time.perf_counter() - started) * 1000),
+            )
+            logger.exception(
+                "claim failed trace=%s order=%s user=%s",
+                trace_id,
+                order_id,
+                user.id,
+            )
+            raise
 
 
 async def _maybe_remind_profile(bot: Bot, session: AsyncSession, user_id: int) -> None:
@@ -505,5 +643,11 @@ async def claim_order_cb(callback: CallbackQuery, session: AsyncSession) -> None
         await callback.answer("Noto'g'ri buyurtma.", show_alert=True)
         return
 
-    text = await process_claim(callback.bot, session, order_id=order_id, user=user)
+    text = await process_claim(
+        callback.bot,
+        session,
+        order_id=order_id,
+        user=user,
+        payload=f"claim_{order_id}",
+    )
     await callback.answer(text[:200], show_alert=True)
