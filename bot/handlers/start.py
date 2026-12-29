@@ -74,7 +74,7 @@ async def cmd_start(
         return
 
     # Guruhdagi "Buyurtmani olish" → t.me/bot?start=claim_123
-    # Ro'yxatdan o'tish shart emas — guruh a'zosi to'g'ridan-to'g'ri olishi mumkin.
+    # Lichkada preview ochiladi. Buyurtma faqat «Ha, oldim» da biriktiriladi.
     if looks_like_claim_payload(payload):
         order_id = parse_claim_payload(payload)
         if order_id is None:
@@ -83,33 +83,33 @@ async def cmd_start(
                 reply_markup=main_menu_kb(),
             )
             return
-        from bot.handlers.group import process_claim
+        from bot.handlers.group import show_order_preview
 
         try:
-            result_text = await process_claim(
+            result_text = await show_order_preview(
                 message.bot,
                 session,
                 order_id=order_id,
                 user=user,
-                update_id=update_id,
-                payload=payload,
+                telegram_update_id=update_id,
                 trace_id=trace_id,
             )
         except SQLAlchemyError:
-            logger.exception("claim db error order=%s user=%s", order_id, user.id)
+            logger.exception("claim preview db error order=%s user=%s", order_id, user.id)
             await message.answer(
-                "Baza vaqtincha ishlamayapti. Buyurtmani birozdan keyin qayta oling.",
+                "Baza vaqtincha ishlamayapti. Buyurtmani birozdan keyin qayta oching.",
                 reply_markup=main_menu_kb(),
             )
             return
         except Exception:
-            logger.exception("claim failed order=%s user=%s", order_id, user.id)
+            logger.exception("claim preview failed order=%s user=%s", order_id, user.id)
             await message.answer(
-                "Buyurtmani olishda xatolik. Qayta urinib ko'ring.",
+                "Buyurtmani ochishda xatolik. Qayta urinib ko'ring.",
                 reply_markup=main_menu_kb(),
             )
             return
-        await message.answer(result_text, reply_markup=main_menu_kb())
+        if result_text:
+            await message.answer(result_text, reply_markup=main_menu_kb())
         return
 
     # Haydovchi e'lonidagi "Zakas berish" → t.me/bot?start=book_<driver_id>

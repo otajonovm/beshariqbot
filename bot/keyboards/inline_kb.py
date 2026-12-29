@@ -67,14 +67,12 @@ def claim_kb(order_id: int) -> InlineKeyboardMarkup:
     )
 
 
-def deal_kb(
-    order_id: int,
+def _contact_row(
     *,
     phone: str | None = None,
     passenger_id: int | None = None,
     passenger_username: str | None = None,
-) -> InlineKeyboardMarkup:
-    rows: list[list[InlineKeyboardButton]] = []
+) -> list[InlineKeyboardButton]:
     contact_row: list[InlineKeyboardButton] = []
     if phone:
         from bot.services.driver_card import normalize_uz_phone, phone_tel_url
@@ -93,17 +91,62 @@ def deal_kb(
                 url=contact_url(passenger_id, passenger_username),
             )
         )
-    if contact_row:
-        rows.append(contact_row)
-    rows.append(
+    return contact_row
+
+
+def preview_kb(
+    order_id: int,
+    *,
+    phone: str | None = None,
+    passenger_id: int | None = None,
+    passenger_username: str | None = None,
+) -> InlineKeyboardMarkup:
+    """Ko'rish: hali biriktirilmagan. Ha, oldim — atomik olish."""
+    rows: list[list[InlineKeyboardButton]] = [
         [
             InlineKeyboardButton(
                 text="🟢 Ha, oldim",
-                callback_data=f"deal_ok:{order_id}",
+                callback_data=f"claimok:{order_id}",
                 style="success",
             )
-        ]
+        ],
+        [
+            InlineKeyboardButton(
+                text="❌ Yo'q, olmayman",
+                callback_data=f"claimno:{order_id}",
+                style="danger",
+            )
+        ],
+    ]
+    contact_row = _contact_row(
+        phone=phone,
+        passenger_id=passenger_id,
+        passenger_username=passenger_username,
     )
+    if contact_row:
+        rows.append(contact_row)
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def deal_kb(
+    order_id: int,
+    *,
+    phone: str | None = None,
+    passenger_id: int | None = None,
+    passenger_username: str | None = None,
+    taken: bool = False,
+) -> InlineKeyboardMarkup:
+    rows: list[list[InlineKeyboardButton]] = []
+    if not taken:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text="🟢 Ha, oldim",
+                    callback_data=f"deal_ok:{order_id}",
+                    style="success",
+                )
+            ]
+        )
     rows.append(
         [
             InlineKeyboardButton(
@@ -113,6 +156,13 @@ def deal_kb(
             )
         ]
     )
+    contact_row = _contact_row(
+        phone=phone,
+        passenger_id=passenger_id,
+        passenger_username=passenger_username,
+    )
+    if contact_row:
+        rows.append(contact_row)
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -697,9 +747,21 @@ def departure_time_kb(
     last_text: str | None = None,
     *,
     prefix: str = "dep",
+    show_back: bool = False,
 ) -> InlineKeyboardMarkup:
     """Ketish vaqti shablonlari. prefix: dep | adep | pdep (raw / announce / profile)."""
     rows: list[list[InlineKeyboardButton]] = []
+    saved = (last_text or "").strip()
+    if saved:
+        label = saved if len(saved) <= 28 else saved[:27] + "…"
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=f"💾 Oxirgisi: {label}",
+                    callback_data=f"{prefix}:last",
+                )
+            ]
+        )
     rows.extend(
         [
             [
@@ -730,14 +792,17 @@ def departure_time_kb(
                     callback_data=f"{prefix}:custom",
                 )
             ],
-            [
-                InlineKeyboardButton(
-                    text="❌ Bekor qilish",
-                    callback_data=f"{prefix}:cancel",
-                )
-            ],
         ]
     )
+    nav: list[InlineKeyboardButton] = []
+    if show_back:
+        nav.append(
+            InlineKeyboardButton(text="⬅️ Orqaga", callback_data=f"{prefix}:back")
+        )
+    nav.append(
+        InlineKeyboardButton(text="❌ Bekor qilish", callback_data=f"{prefix}:cancel")
+    )
+    rows.append(nav)
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -842,6 +907,25 @@ def profile_route_kb() -> InlineKeyboardMarkup:
             [
                 InlineKeyboardButton(text="⬅️ Orqaga", callback_data="prof:back"),
                 InlineKeyboardButton(text="❌ Bekor", callback_data="prof:abort"),
+            ],
+        ]
+    )
+
+
+def rejected_resubmit_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="✅ Shu ma'lumot bilan yuborish",
+                    callback_data="drvresub:ok",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="✏️ Qayta to'ldirish",
+                    callback_data="drvresub:edit",
+                )
             ],
         ]
     )

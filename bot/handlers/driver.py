@@ -5,13 +5,13 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from aiogram import F, Router
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 from aiogram.filters import Filter
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import CallbackQuery, Message, Update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot.config import settings
@@ -20,6 +20,7 @@ from bot.database.db_requests import (
     confirm_deal,
     get_driver,
     get_order,
+    record_order_driver_event,
     submit_driver_application,
     update_driver_fields,
 )
@@ -27,6 +28,7 @@ from bot.database.models import (
     CANCEL_REASON_LABELS,
     DIRECTION_LABELS,
     DRIVER_FIELD_LABELS,
+    ORDER_EVENT_SUCCESS,
     Driver,
     DriverStatus,
     OrderStatus,
@@ -35,9 +37,6 @@ from bot.handlers.group import create_driver_invite_links, edit_group_card
 from bot.keyboards.default_kb import (
     ANN_KIND_BY_BTN,
     BTN_ABORT,
-    BTN_ANN_BOTH,
-    BTN_ANN_PARCEL,
-    BTN_ANN_TAXI,
     BTN_ANNOUNCE,
     BTN_BACK,
     BTN_BT,
@@ -52,11 +51,14 @@ from bot.keyboards.default_kb import (
     DIRECTION_BY_BTN,
     DRIVER_START_BUTTONS,
     RESERVED_PRIVATE_TEXTS,
+    announce_direction_kb,
     announce_kind_kb,
     announce_seats_kb,
     cancel_kb,
     contact_kb,
+    driver_name_kb,
     driver_panel_kb,
+    driver_seats_kb,
     main_menu_kb,
     profile_edit_nav_kb,
     profile_photo_kb,
@@ -65,6 +67,7 @@ from bot.keyboards.default_kb import (
 from bot.keyboards.inline_kb import (
     cancel_reason_kb,
     claim_kb,
+    deal_kb,
     departure_time_kb,
     driver_approval_kb,
     group_invite_kb,
@@ -73,13 +76,14 @@ from bot.keyboards.inline_kb import (
     profile_route_kb,
     profile_seats_kb,
     raw_post_confirm_kb,
+    rejected_resubmit_kb,
 )
+from bot.services.auto_post import payload_to_dict
 from bot.services.departure import (
     normalize_departure,
     resolve_template,
     strip_departure_line,
 )
-from bot.services.auto_post import payload_to_dict
 from bot.services.driver_raw_post import (
     RawPayload,
     check_post_limit,
@@ -146,7 +150,7 @@ def _fmt_until(dt: datetime | None) -> str:
     if dt is None:
         return "—"
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
+        dt = dt.replace(tzinfo=UTC)
     local = dt.astimezone()
     return local.strftime("%d.%m.%Y %H:%M")
 
@@ -159,9 +163,7 @@ def _normalize_phone(raw: str) -> str | None:
         cleaned = "+" + cleaned[2:]
     elif cleaned.startswith("9") and len(cleaned) == 9:
         cleaned = "+998" + cleaned
-    elif cleaned.startswith("998") and not cleaned.startswith("+"):
-        cleaned = "+" + cleaned
-    elif not cleaned.startswith("+"):
+    elif cleaned.startswith("998") and not cleaned.startswith("+") or not cleaned.startswith("+"):
         cleaned = "+" + cleaned
     return cleaned
 
@@ -177,8 +179,8 @@ def _panel_kb(
     driver: Driver | int | None = None,
     *,
     auto_active: bool | None = None,
-) -> "ReplyKeyboardMarkup":
-    from bot.services.feature_flags import driver_feature_enabled, is_enabled
+) -> ReplyKeyboardMarkup:
+    from bot.services.feature_flags import driver_feature_enabled
 
     drv_obj: Driver | None = driver if isinstance(driver, Driver) else None
     if isinstance(driver, Driver):
@@ -325,7 +327,7 @@ async def _finish_missing_flow(
                 reply_markup=_panel_kb(driver),
             )
             return
-        await _start_announce(message, state)
+        await _start_announce(message, state, driver)
         return
     if resume == "raw" and isinstance(pending_raw, dict):
         if driver.missing_required_fields():
@@ -403,11 +405,7 @@ async def start_driver_reg(message: Message, state: FSMContext, session: AsyncSe
             )
             return
         if driver.status == DriverStatus.REJECTED.value:
-            await message.answer(
-                "Arizangiz rad etilgan. Qayta topshirish uchun ma'lumotlarni yuboring.",
-                reply_markup=cancel_kb(),
-            )
-            await _start_full_registration(message, state, prefill_name=user.full_name)
+            await _offer_rejected_resubmit(message, driver)
             return
         if driver.is_legacy_or_approved():
             if driver.is_access_valid():
@@ -440,11 +438,35 @@ async def _start_full_registration(
     await state.set_state(DriverReg.name)
     if prefill_name and len(prefill_name.strip()) >= 3:
         await state.update_data(suggested_name=prefill_name.strip())
+    suggested = (prefill_name or "").strip()
+    if suggested and len(suggested) >= 3:
+        await message.answer(
+            "🚖 <b>Haydovchi bo'lish</b>\n\n"
+            "Ariza adminlarga yuboriladi. Tasdiqlangach panel ochiladi.\n\n"
+            f"Ismingiz: <b>{suggested}</b>\n"
+            "To'g'ri bo'lsa tugmani bosing, yoki boshqa ism yozing:",
+            reply_markup=driver_name_kb(suggested),
+        )
+        return
     await message.answer(
         "🚖 <b>Haydovchi bo'lish</b>\n\n"
         "Ariza adminlarga yuboriladi. Tasdiqlangach panel ochiladi.\n\n"
         "To'liq ismingizni yozing:",
         reply_markup=cancel_kb(),
+    )
+
+
+async def _offer_rejected_resubmit(message: Message, driver: Driver) -> None:
+    color = driver.car_color or "—"
+    seats = driver.seats_count if driver.seats_count else "—"
+    await message.answer(
+        "Arizangiz rad etilgan. Oldingi ma'lumotlar saqlangan:\n\n"
+        f"👤 {driver.full_name}\n"
+        f"📞 {driver.phone or '—'}\n"
+        f"🚘 {driver.car_model or '—'} · {driver.car_number or '—'}\n"
+        f"🎨 {color} · O'rin: {seats}\n\n"
+        "Shu ma'lumot bilan qayta yuborishingiz yoki qayta to'ldirishingiz mumkin.",
+        reply_markup=rejected_resubmit_kb(),
     )
 
 
@@ -471,20 +493,11 @@ async def on_announce(message: Message, state: FSMContext, session: AsyncSession
         return
     if not await ensure_required_or_ask(message, state, driver, resume_action="announce"):
         return
-    await _start_announce(message, state)
+    await _start_announce(message, state, driver)
 
 
-def _announce_direction_kb() -> "ReplyKeyboardMarkup":
-    from aiogram.types import KeyboardButton, ReplyKeyboardMarkup
-
-    return ReplyKeyboardMarkup(
-        keyboard=[
-            [KeyboardButton(text=BTN_BT)],
-            [KeyboardButton(text=BTN_TB)],
-            [KeyboardButton(text=BTN_CANCEL)],
-        ],
-        resize_keyboard=True,
-    )
+def _announce_direction_kb() -> ReplyKeyboardMarkup:
+    return announce_direction_kb()
 
 
 def _announce_seed(kind: str, direction: str, seats: str) -> tuple[str, str | None]:
@@ -512,14 +525,64 @@ async def _after_announce_details(
     driver: Driver,
 ) -> None:
     """Joy/pochta tanlangach — vaqt so'rash yoki darhol e'lon."""
+    del session
     await state.set_state(DriverAnnounce.departure)
     await message.answer(
         "🕐 Ketish vaqtini tanlang:",
-        reply_markup=departure_time_kb(prefix="adep"),
+        reply_markup=departure_time_kb(
+            driver.last_departure_text,
+            prefix="adep",
+            show_back=True,
+        ),
     )
 
 
-async def _start_announce(message: Message, state: FSMContext) -> None:
+async def _ask_announce_kind(message: Message, state: FSMContext) -> None:
+    await state.set_state(DriverAnnounce.kind)
+    data = await state.get_data()
+    direction = data.get("direction")
+    route = _route_label(str(direction) if direction else None)
+    extra = ""
+    if data.get("direction_from_profile"):
+        extra = (
+            f"Yo'nalish profildan: <b>{route}</b>. "
+            "Boshqa yo'nalish uchun «⬅️ Orqaga».\n\n"
+        )
+    await message.answer(
+        f"{extra}E'lon turini tanlang:\n"
+        "• <b>Yo'lovchi + pochta</b> — odam ham, pochta ham olaman\n"
+        "• <b>Yo'lovchi</b> — faqat odam\n"
+        "• <b>Faqat pochta</b> — odam olmayman",
+        reply_markup=announce_kind_kb(with_back=True),
+    )
+
+
+async def _ask_announce_seats(
+    message: Message,
+    state: FSMContext,
+    driver: Driver,
+) -> None:
+    await state.set_state(DriverAnnounce.free_seats)
+    hint = ""
+    if driver.seats_count:
+        hint = f"Profilda <b>{driver.seats_count}</b> o'rin. Shu bilan davom etishingiz mumkin.\n"
+    await message.answer(
+        f"{hint}Nechta bo'sh joy bor?",
+        reply_markup=announce_seats_kb(default_seats=driver.seats_count),
+    )
+
+
+async def _start_announce(
+    message: Message,
+    state: FSMContext,
+    driver: Driver | None = None,
+) -> None:
+    await state.clear()
+    preferred = getattr(driver, "preferred_direction", None) if driver else None
+    if preferred in DIRECTION_LABELS:
+        await state.update_data(direction=preferred, direction_from_profile=True)
+        await _ask_announce_kind(message, state)
+        return
     await state.set_state(DriverAnnounce.direction)
     await message.answer(
         "Yo'nalishni tanlang:",
@@ -545,10 +608,24 @@ async def announce_kind(message: Message, state: FSMContext, session: AsyncSessi
         await _after_announce_details(message, state, session, driver)
         return
 
-    await state.set_state(DriverAnnounce.free_seats)
+    user = message.from_user
+    if user is None:
+        return
+    driver = await get_driver(session, user.id)
+    if driver is None:
+        await state.clear()
+        await message.answer("Profil topilmadi.", reply_markup=main_menu_kb())
+        return
+    await _ask_announce_seats(message, state, driver)
+
+
+@router.message(DriverAnnounce.kind, F.text == BTN_BACK)
+async def announce_kind_back(message: Message, state: FSMContext) -> None:
+    await state.update_data(direction_from_profile=False)
+    await state.set_state(DriverAnnounce.direction)
     await message.answer(
-        "Nechta bo'sh joy bor?",
-        reply_markup=announce_seats_kb(),
+        "Yo'nalishni tanlang:",
+        reply_markup=_announce_direction_kb(),
     )
 
 
@@ -562,15 +639,8 @@ async def announce_kind_cancel(message: Message, state: FSMContext) -> None:
 @router.message(DriverAnnounce.direction, F.text.in_({BTN_BT, BTN_TB}))
 async def announce_direction(message: Message, state: FSMContext) -> None:
     direction = DIRECTION_BY_BTN[message.text or ""]
-    await state.update_data(direction=direction)
-    await state.set_state(DriverAnnounce.kind)
-    await message.answer(
-        "E'lon turini tanlang:\n"
-        "• <b>Yo'lovchi + pochta</b> — odam ham, pochta ham olaman\n"
-        "• <b>Yo'lovchi</b> — faqat odam\n"
-        "• <b>Faqat pochta</b> — odam olmayman",
-        reply_markup=announce_kind_kb(),
-    )
+    await state.update_data(direction=direction, direction_from_profile=False)
+    await _ask_announce_kind(message, state)
 
 
 @router.message(DriverAnnounce.direction, F.text == BTN_CANCEL)
@@ -587,7 +657,12 @@ async def announce_seats(message: Message, state: FSMContext, session: AsyncSess
         uid = message.from_user.id if message.from_user else None
         await message.answer("Bekor qilindi.", reply_markup=_panel_kb(uid))
         return
+    if message.text == BTN_BACK:
+        await _ask_announce_kind(message, state)
+        return
     seats = (message.text or "").strip()
+    if seats.endswith("(profil)"):
+        seats = seats.replace("(profil)", "").strip()
     if len(seats) < 1 or len(seats) > 40:
         await message.answer("Bo'sh joy sonini tanlang yoki yozing (masalan: 2).")
         return
@@ -599,8 +674,8 @@ async def announce_seats(message: Message, state: FSMContext, session: AsyncSess
         await state.clear()
         await message.answer("Profil topilmadi.", reply_markup=main_menu_kb())
         return
-    from bot.handlers.auto_post import looks_like_no_seats, maybe_stop_auto_for_no_seats
     from bot.database.models import async_session_maker
+    from bot.handlers.auto_post import looks_like_no_seats, maybe_stop_auto_for_no_seats
 
     if looks_like_no_seats(seats):
         await maybe_stop_auto_for_no_seats(
@@ -693,6 +768,19 @@ async def announce_departure_cb(
     if driver is None:
         await state.clear()
         await callback.answer("Profil topilmadi.", show_alert=True)
+        return
+
+    if code == "back":
+        data = await state.get_data()
+        try:
+            await callback.message.edit_reply_markup(reply_markup=None)
+        except TelegramBadRequest:
+            pass
+        if (data.get("announce_kind") or "") == "parcel":
+            await _ask_announce_kind(callback.message, state)
+        else:
+            await _ask_announce_seats(callback.message, state, driver)
+        await callback.answer()
         return
 
     if code == "custom":
@@ -1335,7 +1423,7 @@ async def _profile_saved(
         await message.answer("Profil topilmadi.", reply_markup=main_menu_kb())
         return
     await message.answer("✅ Saqlandi.", reply_markup=_panel_kb(driver))
-    await show_profile_view(message, driver, ask_ready=True)
+    await show_profile_view(message, driver, ask_ready=False)
 
 
 @router.callback_query(F.data == "profok:yes")
@@ -1953,7 +2041,13 @@ async def driver_name(message: Message, state: FSMContext) -> None:
         await state.clear()
         await message.answer("Bekor qilindi.", reply_markup=main_menu_kb())
         return
-    name = (message.text or "").strip()
+    raw_name = (message.text or "").strip()
+    data = await state.get_data()
+    suggested = str(data.get("suggested_name") or "").strip()
+    if suggested and raw_name == f"Ha, {suggested}"[:64]:
+        name = suggested
+    else:
+        name = raw_name
     if len(name) < 3 or len(name) > 80:
         await message.answer("Ism 3–80 belgi orasida bo'lsin.")
         return
@@ -2046,7 +2140,10 @@ async def driver_car_color(message: Message, state: FSMContext) -> None:
             return
         await state.update_data(car_color=color)
     await state.set_state(DriverReg.seats_count)
-    await message.answer("O'rinlar sonini yozing (1–8, ixtiyoriy):", reply_markup=skip_kb())
+    await message.answer(
+        "O'rinlar sonini tanlang yoki o'tkazib yuboring:",
+        reply_markup=driver_seats_kb(),
+    )
 
 
 @router.message(DriverReg.seats_count, F.text)
@@ -2058,7 +2155,10 @@ async def driver_seats(message: Message, state: FSMContext) -> None:
     if message.text != BTN_SKIP:
         text = (message.text or "").strip()
         if not text.isdigit() or not (1 <= int(text) <= 8):
-            await message.answer("1–8 yoki o'tkazib yuboring.")
+            await message.answer(
+                "1–8 yoki o'tkazib yuboring.",
+                reply_markup=driver_seats_kb(),
+            )
             return
         await state.update_data(seats_count=int(text))
     await state.set_state(DriverReg.photo)
@@ -2214,11 +2314,26 @@ async def on_raw_driver_post(
     await _offer_or_send_raw(message, state, session, driver, payload)
 
 
-# ----- Deal callbacks (eski oqim) -----
+# ----- Buyurtma preview / olish -----
 
 
-@router.callback_query(F.data.startswith("deal_ok:"))
-async def deal_ok(callback: CallbackQuery, session: AsyncSession) -> None:
+@router.callback_query(F.data.startswith("claimno:"))
+async def claim_preview_no(callback: CallbackQuery, session: AsyncSession) -> None:
+    del session
+    try:
+        await callback.message.edit_reply_markup(reply_markup=None)
+    except TelegramBadRequest:
+        pass
+    await callback.message.answer("Buyurtma olinmadi. U guruhda ochiq qoladi.")
+    await callback.answer("Bekor qilindi")
+
+
+@router.callback_query(F.data.startswith("claimok:"))
+async def claim_preview_ok(
+    callback: CallbackQuery,
+    session: AsyncSession,
+    event_update: Update,
+) -> None:
     user = callback.from_user
     if user is None or not callback.data:
         await callback.answer()
@@ -2229,13 +2344,184 @@ async def deal_ok(callback: CallbackQuery, session: AsyncSession) -> None:
         await callback.answer("Noto'g'ri so'rov.", show_alert=True)
         return
 
-    order = await confirm_deal(session, order_id, user.id)
+    from bot.handlers.group import complete_take
+
+    text, order = await complete_take(
+        callback.bot,
+        session,
+        order_id=order_id,
+        user=user,
+        telegram_update_id=event_update.update_id,
+    )
+    if order is None or text not in {f"✅ #{order_id} buyurtma sizga biriktirildi.", "already"}:
+        await callback.answer((text or "Xatolik")[:200], show_alert=True)
+        try:
+            await callback.message.edit_reply_markup(reply_markup=None)
+        except TelegramBadRequest:
+            pass
+        return
+
+    passenger = order.passenger
+    private_text = order.to_driver_private_text(passenger)
+    kb = deal_kb(
+        order.id,
+        taken=True,
+        phone=order.phone,
+        passenger_id=passenger.telegram_id if passenger else None,
+        passenger_username=passenger.username if passenger else None,
+    )
+    fallback_kb = deal_kb(
+        order.id,
+        taken=True,
+        phone=order.phone,
+    )
+
+    async def _show_taken(markup) -> None:
+        if callback.message.photo:
+            await callback.message.edit_caption(
+                caption=private_text[:1024],
+                reply_markup=markup,
+            )
+        else:
+            await callback.message.edit_text(private_text, reply_markup=markup)
+
+    try:
+        await _show_taken(kb)
+    except TelegramBadRequest as exc:
+        blocked = "BUTTON_USER" in str(exc).upper() or "USER_PRIVACY" in str(exc).upper()
+        retry_kb = fallback_kb if blocked else kb
+        try:
+            await callback.message.edit_reply_markup(reply_markup=retry_kb)
+        except TelegramBadRequest:
+            try:
+                await callback.message.answer(private_text, reply_markup=retry_kb)
+            except TelegramBadRequest:
+                await callback.message.answer(private_text, reply_markup=fallback_kb)
+    if text != "already":
+        await callback.message.answer(text)
+        await callback.answer("Olindi")
+    else:
+        await callback.answer("Allaqachon sizniki")
+
+
+@router.callback_query(F.data == "drvresub:edit")
+async def rejected_resubmit_edit(
+    callback: CallbackQuery,
+    state: FSMContext,
+) -> None:
+    user = callback.from_user
+    try:
+        await callback.message.edit_reply_markup(reply_markup=None)
+    except TelegramBadRequest:
+        pass
+    await _start_full_registration(
+        callback.message,
+        state,
+        prefill_name=user.full_name if user else None,
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "drvresub:ok")
+async def rejected_resubmit_ok(
+    callback: CallbackQuery,
+    session: AsyncSession,
+) -> None:
+    user = callback.from_user
+    if user is None:
+        await callback.answer()
+        return
+    driver = await get_driver(session, user.id)
+    if driver is None or driver.status != DriverStatus.REJECTED.value:
+        await callback.answer("Ariza topilmadi.", show_alert=True)
+        return
+    if driver.missing_required_fields() or len((driver.full_name or "").strip()) < 3:
+        await callback.answer("Ma'lumotlar to'liq emas. Qayta to'ldiring.", show_alert=True)
+        return
+    driver, is_new_app = await submit_driver_application(
+        session,
+        telegram_id=user.id,
+        full_name=driver.full_name,
+        username=user.username,
+        car_model=driver.car_model,
+        car_number=driver.car_number,
+        phone=driver.phone,
+        car_color=driver.car_color,
+        seats_count=driver.seats_count,
+        photo_file_id=driver.photo_file_id,
+    )
+    await session.commit()
+    try:
+        await callback.message.edit_reply_markup(reply_markup=None)
+    except TelegramBadRequest:
+        pass
+    await callback.message.answer(
+        "⏳ Arizangiz qayta yuborildi. Admin tasdiqlagach haydovchi paneli ochiladi.",
+        reply_markup=main_menu_kb(),
+    )
+    if is_new_app or driver.status == DriverStatus.PENDING.value:
+        uname = f"@{driver.username}" if driver.username else "—"
+        await notify_admins(
+            callback.bot,
+            "🆕 <b>Qayta haydovchi arizasi</b>\n\n"
+            f"👤 Ism: <b>{driver.full_name}</b>\n"
+            f"🆔 Telegram ID: <code>{user.id}</code>\n"
+            f"🔗 Username: {uname}\n"
+            f"🚘 Mashina: {driver.car_model} · {driver.car_number}\n"
+            f"📞 Telefon: <code>{driver.phone}</code>",
+            reply_markup=driver_approval_kb(user.id),
+        )
+    await callback.answer("Yuborildi")
+
+
+# ----- Deal callbacks (eski oqim) -----
+
+
+@router.callback_query(F.data.startswith("deal_ok:"))
+async def deal_ok(
+    callback: CallbackQuery,
+    session: AsyncSession,
+    event_update: Update,
+) -> None:
+    user = callback.from_user
+    if user is None or not callback.data:
+        await callback.answer()
+        return
+    try:
+        order_id = int(callback.data.split(":", 1)[1])
+    except (ValueError, IndexError):
+        await callback.answer("Noto'g'ri so'rov.", show_alert=True)
+        return
+
+    already = False
+    existing = await get_order(session, order_id)
+    if (
+        existing is not None
+        and existing.driver_id == user.id
+        and existing.status == OrderStatus.CONFIRMED.value
+    ):
+        already = True
+        order = existing
+    else:
+        order = await confirm_deal(session, order_id, user.id)
     if order is None:
         await callback.answer(
             "Bu buyurtmani tasdiqlay olmaysiz (3 daqiqlik vaqt tugagan bo'lishi mumkin).",
             show_alert=True,
         )
         return
+    if already:
+        await callback.answer("Allaqachon tasdiqlangan.")
+        return
+
+    await record_order_driver_event(
+        session,
+        order_id=order.id,
+        user_id=user.id,
+        action=ORDER_EVENT_SUCCESS,
+        telegram_update_id=event_update.update_id,
+    )
+    await session.commit()
 
     driver = await get_driver(session, user.id)
     name = driver.full_name if driver else user.full_name
@@ -2270,9 +2556,14 @@ async def deal_cancel(callback: CallbackQuery, session: AsyncSession) -> None:
         return
 
     order = await get_order(session, order_id)
-    if order is None or order.driver_id != user.id or order.status != OrderStatus.ACCEPTED.value:
+    if (
+        order is None
+        or order.driver_id != user.id
+        or order.status
+        not in {OrderStatus.ACCEPTED.value, OrderStatus.CONFIRMED.value}
+    ):
         await callback.answer(
-            "Bekor qilish mumkin emas (3 daqiqlik vaqt tugagan bo'lishi mumkin).",
+            "Bekor qilish mumkin emas. Buyurtma allaqachon yopilgan yoki boshqa haydovchida.",
             show_alert=True,
         )
         return

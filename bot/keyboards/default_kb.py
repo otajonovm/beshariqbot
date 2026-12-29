@@ -18,6 +18,7 @@ BTN_NO_SEATS = "🚫 Joy yo'q"
 BTN_AUTO_LAST = "📋 Oxirgisi"
 BTN_AUTO_NEW = "🆕 Yangi tashlang"
 BTN_AUTO_ENABLE = "✅ Yoqish"
+BTN_AUTO_SETUP = "⚙️ Sozlash"
 BTN_INT_30 = "⏱ 30 soniya"
 BTN_INT_60 = "⏱ 1 daqiqa"
 BTN_DUR_60 = "🕐 1 soat"
@@ -48,6 +49,7 @@ AUTO_POST_WIZARD_TEXTS = {
     BTN_AUTO_LAST,
     BTN_AUTO_NEW,
     BTN_AUTO_ENABLE,
+    BTN_AUTO_SETUP,
     BTN_INT_30,
     BTN_INT_60,
     BTN_DUR_60,
@@ -90,19 +92,65 @@ ANN_KIND_BY_BTN = {
 DRIVER_START_BUTTONS = {BTN_DRIVER, BTN_BECOME_DRIVER}
 
 
-def announce_kind_kb() -> ReplyKeyboardMarkup:
+def announce_kind_kb(*, with_back: bool = True) -> ReplyKeyboardMarkup:
+    nav = (
+        [KeyboardButton(text=BTN_BACK), KeyboardButton(text=BTN_CANCEL)]
+        if with_back
+        else [KeyboardButton(text=BTN_CANCEL)]
+    )
     return ReplyKeyboardMarkup(
         keyboard=[
             [KeyboardButton(text=BTN_ANN_BOTH)],
             [KeyboardButton(text=BTN_ANN_TAXI)],
             [KeyboardButton(text=BTN_ANN_PARCEL)],
+            nav,
+        ],
+        resize_keyboard=True,
+    )
+
+
+def announce_seats_kb(*, default_seats: int | None = None) -> ReplyKeyboardMarkup:
+    rows: list[list[KeyboardButton]] = []
+    if default_seats and 1 <= default_seats <= 8:
+        rows.append([KeyboardButton(text=f"{default_seats} (profil)")])
+    rows.extend(
+        [
+            [
+                KeyboardButton(text="1"),
+                KeyboardButton(text="2"),
+                KeyboardButton(text="3"),
+                KeyboardButton(text="4"),
+            ],
+            [KeyboardButton(text="Butun salon")],
+            [KeyboardButton(text=BTN_BACK), KeyboardButton(text=BTN_CANCEL)],
+        ]
+    )
+    return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
+
+
+def announce_direction_kb() -> ReplyKeyboardMarkup:
+    return ReplyKeyboardMarkup(
+        keyboard=[
+            [KeyboardButton(text=BTN_BT)],
+            [KeyboardButton(text=BTN_TB)],
             [KeyboardButton(text=BTN_CANCEL)],
         ],
         resize_keyboard=True,
     )
 
 
-def announce_seats_kb() -> ReplyKeyboardMarkup:
+def driver_name_kb(suggested: str) -> ReplyKeyboardMarkup:
+    label = f"Ha, {suggested}"[:64]
+    return ReplyKeyboardMarkup(
+        keyboard=[
+            [KeyboardButton(text=label)],
+            [KeyboardButton(text=BTN_CANCEL)],
+        ],
+        resize_keyboard=True,
+    )
+
+
+def driver_seats_kb() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
         keyboard=[
             [
@@ -111,7 +159,7 @@ def announce_seats_kb() -> ReplyKeyboardMarkup:
                 KeyboardButton(text="3"),
                 KeyboardButton(text="4"),
             ],
-            [KeyboardButton(text="Butun salon")],
+            [KeyboardButton(text=BTN_SKIP)],
             [KeyboardButton(text=BTN_CANCEL)],
         ],
         resize_keyboard=True,
@@ -217,14 +265,12 @@ def auto_post_duration_kb(choices_min: list[int] | None = None) -> ReplyKeyboard
     )
 
 
-def auto_post_confirm_kb() -> ReplyKeyboardMarkup:
-    return ReplyKeyboardMarkup(
-        keyboard=[
-            [KeyboardButton(text=BTN_AUTO_ENABLE)],
-            [KeyboardButton(text=BTN_ABORT)],
-        ],
-        resize_keyboard=True,
-    )
+def auto_post_confirm_kb(*, show_setup: bool = False) -> ReplyKeyboardMarkup:
+    rows: list[list[KeyboardButton]] = [[KeyboardButton(text=BTN_AUTO_ENABLE)]]
+    if show_setup:
+        rows.append([KeyboardButton(text=BTN_AUTO_SETUP)])
+    rows.append([KeyboardButton(text=BTN_ABORT)])
+    return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
 
 
 def contact_kb() -> ReplyKeyboardMarkup:

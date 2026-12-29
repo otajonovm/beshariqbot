@@ -7,17 +7,22 @@ from datetime import datetime, timedelta
 from typing import Any, Literal
 
 from sqlalchemy import and_, case, func, or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from sqlalchemy.orm.attributes import flag_modified
 
 from bot.database.models import (
+    ORDER_EVENT_ATTEMPT,
+    ORDER_EVENT_SUCCESS,
+    ORDER_EVENT_VIEW,
     AdminActionLog,
     AutoPostSession,
     AutoPostStatus,
     Driver,
     DriverStatus,
     Order,
+    OrderDriverEvent,
     OrderStatus,
     OrderType,
     PaymentRecord,
@@ -25,14 +30,7 @@ from bot.database.models import (
     utcnow,
 )
 
-ClaimResult = Literal[
-    "ok",
-    "taken",
-    "cooldown",
-    "not_found",
-    "expired",
-    "already_yours",
-]
+ClaimResult = Literal["ok", "taken", "cooldown", "not_found", "already"]
 
 
 @dataclass(slots=True)
@@ -449,55 +447,43 @@ async def claim_order(
     """
     del full_name, username  # API mosligi uchun qoldirilgan
 
-    already_yours = False
     async with session.begin_nested():
         order = await session.get(Order, order_id, with_for_update=True)
         if order is None:
             return "not_found", None
-        if order.status == OrderStatus.CANCELLED.value:
-            return "expired", order
-        if (
-            order.status == OrderStatus.ACCEPTED.value
-            and order.driver_id == driver_id
-        ):
-            already_yours = True
-        elif order.status != OrderStatus.PENDING.value:
+        if order.status != OrderStatus.PENDING.value:
+            if (
+                order.driver_id == driver_id
+                and order.status
+                in {OrderStatus.ACCEPTED.value, OrderStatus.CONFIRMED.value}
+            ):
+                return "already", order
             return "taken", order
-        elif driver_id in order.rejected_id_list():
+        if driver_id in order.rejected_id_list():
             return "cooldown", order
-        else:
-            now = utcnow()
-            result = await session.execute(
-                update(Order)
-                .where(
-                    Order.id == order_id,
-                    Order.status == OrderStatus.PENDING.value,
-                )
-                .values(
-                    status=OrderStatus.ACCEPTED.value,
-                    driver_id=driver_id,
-                    claimed_at=now,
-                    updated_at=now,
-                )
+
+        now = utcnow()
+        result = await session.execute(
+            update(Order)
+            .where(
+                Order.id == order_id,
+                Order.status == OrderStatus.PENDING.value,
             )
-            if result.rowcount != 1:
-                await session.refresh(order)
-                if (
-                    order.status == OrderStatus.ACCEPTED.value
-                    and order.driver_id == driver_id
-                ):
-                    already_yours = True
-                elif order.status == OrderStatus.CANCELLED.value:
-                    return "expired", order
-                else:
-                    return "taken", order
-            else:
-                await session.refresh(order)
+            .values(
+                status=OrderStatus.ACCEPTED.value,
+                driver_id=driver_id,
+                claimed_at=now,
+                updated_at=now,
+            )
+        )
+        if result.rowcount != 1:
+            await session.refresh(order)
+            return "taken", order
+
+        await session.refresh(order)
 
     await session.commit()
     order = await get_order(session, order_id, with_relations=True)
-    if already_yours:
-        return "already_yours", order
     return "ok", order
 
 
@@ -525,17 +511,71 @@ async def release_claim(
 
 async def confirm_deal(session: AsyncSession, order_id: int, driver_id: int) -> Order | None:
     order = await session.get(Order, order_id)
-    if (
-        order is None
-        or order.driver_id != driver_id
-        or order.status != OrderStatus.ACCEPTED.value
-    ):
+    if order is None or order.driver_id != driver_id:
+        return None
+    if order.status == OrderStatus.CONFIRMED.value:
+        return order
+    if order.status != OrderStatus.ACCEPTED.value:
         return None
     order.status = OrderStatus.CONFIRMED.value
     order.claim_message_id = None
     order.updated_at = utcnow()
     await session.commit()
     return order
+
+
+async def take_order(
+    session: AsyncSession,
+    order_id: int,
+    driver_id: int,
+) -> tuple[ClaimResult, Order | None]:
+    """«Ha, oldim»: PENDING → CONFIRMED, atomik. Bir haydovchi yutadi."""
+    async with session.begin_nested():
+        order = await session.get(Order, order_id, with_for_update=True)
+        if order is None:
+            return "not_found", None
+        if order.driver_id == driver_id and order.status in {
+            OrderStatus.ACCEPTED.value,
+            OrderStatus.CONFIRMED.value,
+        }:
+            if order.status == OrderStatus.ACCEPTED.value:
+                order.status = OrderStatus.CONFIRMED.value
+                order.claim_message_id = None
+                order.updated_at = utcnow()
+            return "already", order
+        if order.status != OrderStatus.PENDING.value:
+            return "taken", order
+        if driver_id in order.rejected_id_list():
+            return "cooldown", order
+
+        now = utcnow()
+        result = await session.execute(
+            update(Order)
+            .where(
+                Order.id == order_id,
+                Order.status == OrderStatus.PENDING.value,
+            )
+            .values(
+                status=OrderStatus.CONFIRMED.value,
+                driver_id=driver_id,
+                claimed_at=now,
+                claim_message_id=None,
+                updated_at=now,
+            )
+        )
+        if result.rowcount != 1:
+            await session.refresh(order)
+            if order.driver_id == driver_id and order.status in {
+                OrderStatus.ACCEPTED.value,
+                OrderStatus.CONFIRMED.value,
+            }:
+                return "already", order
+            return "taken", order
+        await session.refresh(order)
+
+    await session.commit()
+    order = await get_order(session, order_id, with_relations=True)
+    return "ok", order
 
 
 async def cancel_deal_and_reopen(
@@ -550,7 +590,8 @@ async def cancel_deal_and_reopen(
         if (
             order is None
             or order.driver_id != driver_id
-            or order.status != OrderStatus.ACCEPTED.value
+            or order.status
+            not in {OrderStatus.ACCEPTED.value, OrderStatus.CONFIRMED.value}
         ):
             return None
         order.add_rejected_driver(driver_id)
@@ -839,6 +880,76 @@ async def get_admin_period_stats(
         driver_announces=driver_announces,
         ad_customers=ad_customers,
     )
+
+
+async def record_order_driver_event(
+    session: AsyncSession,
+    *,
+    order_id: int,
+    user_id: int,
+    action: str,
+    telegram_update_id: int | None = None,
+) -> bool:
+    """True = yangi yozuv. Takroriy update yoki bir xil view/success yozilmaydi."""
+    if action not in {ORDER_EVENT_VIEW, ORDER_EVENT_ATTEMPT, ORDER_EVENT_SUCCESS}:
+        return False
+
+    if telegram_update_id is not None:
+        existing_update = await session.execute(
+            select(OrderDriverEvent.id).where(
+                OrderDriverEvent.telegram_update_id == telegram_update_id,
+                OrderDriverEvent.action == action,
+            )
+        )
+        if existing_update.scalar_one_or_none() is not None:
+            return False
+
+    if action in {ORDER_EVENT_VIEW, ORDER_EVENT_SUCCESS}:
+        existing_once = await session.execute(
+            select(OrderDriverEvent.id).where(
+                OrderDriverEvent.order_id == order_id,
+                OrderDriverEvent.user_id == user_id,
+                OrderDriverEvent.action == action,
+            )
+        )
+        if existing_once.scalar_one_or_none() is not None:
+            return False
+
+    session.add(
+        OrderDriverEvent(
+            order_id=order_id,
+            user_id=user_id,
+            action=action,
+            telegram_update_id=telegram_update_id,
+        )
+    )
+    try:
+        await session.flush()
+    except IntegrityError:
+        await session.rollback()
+        return False
+    return True
+
+
+async def get_order_driver_event_stats(
+    session: AsyncSession,
+    *,
+    days: int = 1,
+) -> dict[str, int]:
+    start = utcnow() - timedelta(days=max(1, days))
+
+    async def _count(action: str) -> int:
+        stmt = select(func.count(OrderDriverEvent.id)).where(
+            OrderDriverEvent.action == action,
+            OrderDriverEvent.created_at >= start,
+        )
+        return int((await session.execute(stmt)).scalar_one())
+
+    return {
+        "views": await _count(ORDER_EVENT_VIEW),
+        "attempts": await _count(ORDER_EVENT_ATTEMPT),
+        "successes": await _count(ORDER_EVENT_SUCCESS),
+    }
 
 
 async def get_leaderboard_data(

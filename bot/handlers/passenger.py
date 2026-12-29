@@ -180,9 +180,7 @@ def _normalize_phone(raw: str) -> str | None:
         cleaned = "+" + cleaned[2:]
     elif cleaned.startswith("9") and len(cleaned) == 9:
         cleaned = "+998" + cleaned
-    elif cleaned.startswith("998") and not cleaned.startswith("+"):
-        cleaned = "+" + cleaned
-    elif not cleaned.startswith("+"):
+    elif cleaned.startswith("998") and not cleaned.startswith("+") or not cleaned.startswith("+"):
         cleaned = "+" + cleaned
     return cleaned
 
