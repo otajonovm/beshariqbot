@@ -421,6 +421,7 @@ async def process_claim(
     user: User,
     update_id: int | None = None,
     payload: str | None = None,
+    trace_id: str | None = None,
 ) -> str:
     """
     Buyurtmani qabul qilish. Natija matni foydalanuvchiga ko'rsatiladi.
@@ -430,7 +431,7 @@ async def process_claim(
 
     from bot.services.claim_guard import claim_log, new_trace_id, order_lock
 
-    trace_id = new_trace_id()
+    trace_id = trace_id or new_trace_id()
     started = time.perf_counter()
     claim_log(
         trace_id,
@@ -631,7 +632,11 @@ async def cmd_group_top(message: Message, session: AsyncSession) -> None:
 
 
 @router.callback_query(F.data.startswith("claim:"))
-async def claim_order_cb(callback: CallbackQuery, session: AsyncSession) -> None:
+async def claim_order_cb(
+    callback: CallbackQuery,
+    session: AsyncSession,
+    event_update=None,
+) -> None:
     """Eski callback tugmalar uchun (agar guruhda qolgan bo'lsa)."""
     user = callback.from_user
     if user is None or not callback.data:
@@ -648,6 +653,7 @@ async def claim_order_cb(callback: CallbackQuery, session: AsyncSession) -> None
         session,
         order_id=order_id,
         user=user,
+        update_id=getattr(event_update, "update_id", None),
         payload=f"claim_{order_id}",
     )
     await callback.answer(text[:200], show_alert=True)

@@ -93,6 +93,7 @@ async def cmd_start(
                 user=user,
                 update_id=update_id,
                 payload=payload,
+                trace_id=trace_id,
             )
         except SQLAlchemyError:
             logger.exception("claim db error order=%s user=%s", order_id, user.id)
