@@ -18,6 +18,7 @@ from bot.config import settings
 from bot.database.db_requests import (
     get_admin_period_stats,
     get_driver,
+    get_order_driver_event_stats,
     list_payment_history,
     log_admin_action,
     search_drivers,
@@ -1207,6 +1208,7 @@ async def adm_stats_period(callback: CallbackQuery, session: AsyncSession) -> No
     days = int((callback.data or "").rsplit(":", 1)[-1])
     st = await get_admin_period_stats(session, days=days)
     clicks, ad_orders = await ad_stats(session, days=days)
+    claim = await get_order_driver_event_stats(session, days=days)
     label = "Bugun" if days <= 1 else f"{days} kun"
     text = (
         f"📊 <b>Statistika — {label}</b>\n\n"
@@ -1217,6 +1219,9 @@ async def adm_stats_period(callback: CallbackQuery, session: AsyncSession) -> No
         f"💳 To'lov kutilmoqda: <b>{st.payment_due}</b>\n"
         f"🚕 Yo'lovchi so'rovlari: <b>{st.passenger_orders}</b>\n"
         f"🚖 Tasdiqlangan safarlar: <b>{st.driver_announces}</b>\n"
+        f"👁 Buyurtma ko'rish: <b>{claim['views']}</b>\n"
+        f"🟢 Olishga urinish: <b>{claim['attempts']}</b>\n"
+        f"✅ Muvaffaqiyatli olish: <b>{claim['successes']}</b>\n"
         f"📣 Reklamadan: <b>{clicks}</b> bosish, <b>{ad_orders}</b> buyurtma"
     )
     await _edit_or_answer(callback, text, admin_stats_kb())
