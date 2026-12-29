@@ -14,6 +14,7 @@ from aiogram.types import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     Message,
+    Update,
     User,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -203,6 +204,7 @@ async def cmd_start(
     state: FSMContext,
     session: AsyncSession,
     command: CommandObject,
+    event_update: Update,
 ) -> None:
     await state.clear()
     user = message.from_user
@@ -242,12 +244,17 @@ async def cmd_start(
         except (ValueError, IndexError):
             await message.answer("Noto'g'ri buyurtma havolasi.", reply_markup=main_menu_kb())
             return
-        from bot.handlers.group import process_claim
+        from bot.handlers.group import show_order_preview
 
-        result_text = await process_claim(
-            message.bot, session, order_id=order_id, user=user
+        result_text = await show_order_preview(
+            message.bot,
+            session,
+            order_id=order_id,
+            user=user,
+            telegram_update_id=event_update.update_id,
         )
-        await message.answer(result_text, reply_markup=main_menu_kb())
+        if result_text:
+            await message.answer(result_text, reply_markup=main_menu_kb())
         return
 
     # Haydovchi e'lonidagi "Zakas berish" → t.me/bot?start=book_<driver_id>

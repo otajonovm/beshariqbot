@@ -107,6 +107,18 @@ Kartada:
 - 💬 Asl xabar matni (HTML escape bilan)
 - **✉️ Lichkaga yozish** inline tugmasi (`t.me/username` yoki `tg://user?id=...`). Agar yo'lovchining username'i yo'q bo'lsa va Telegram maxfiylik sozlamasi (`BUTTON_USER_PRIVACY_RESTRICTED`) tugmani rad etsa, bot kartochkani tugmasiz qayta yuboradi (matndagi ism havolasi va telefon qoladi). Forward ishlatilmaydi: odam forwardni yopgan bo'lsa haydovchi ismni ko'rmas edi.
 
+## Haydovchi: guruhdan buyurtma olish
+
+1. Guruhdagi kartada **🟢 Buyurtmani olish**.
+2. Bot lichkada aynan shu buyurtmani ochadi (raqam, yo'nalish, tur, tafsilot, telefon, mijoz, holat). Buyurtma hali band qilinmaydi.
+3. **🟢 Ha, oldim** — buyurtma atomik ravishda haydovchiga biriktiriladi. Birinchi bosgan yutadi.
+4. **📞 Qo'ng'iroq** / **✍️ Yozish** — mijoz bilan bog'lanish. **❌ Yo'q, olmayman** — preview yopiladi, buyurtma guruhda qoladi.
+5. Olingandan keyin kelisha olmasa **❌ Yo'q, kelisha olmadik** — sabab tanlanadi, buyurtma qayta ochiladi.
+
+`/start` qayta yuborish yoki menyudan qidirish shart emas. Eski `claim:` callbacklari ham preview ochadi.
+
+Statistika (`/admin` → Statistika, `/stats`): ko'rish, urinish va muvaffaqiyatli olish alohida. Takroriy Telegram update va bir xil muvaffaqiyat qayta hisoblanmaydi.
+
 ## Haydovchi: lichkaga e'lon tashlash (sodda yo'l)
 
 Eski panel («📢 E'lon berish» wizard) o'z holicha ishlayveradi. Qo'shimcha sodda yo'l:

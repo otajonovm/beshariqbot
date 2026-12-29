@@ -19,6 +19,7 @@ from bot.database.db_requests import (
     block_driver,
     extend_subscription,
     get_driver,
+    get_order_driver_event_stats,
     get_stats,
     list_drivers,
     reject_driver,
@@ -146,7 +147,15 @@ async def cmd_stats(message: Message, session: AsyncSession) -> None:
     await message.answer(await _relay_stats(session))
     stats = await get_stats(session)
     recent = await list_drivers(session, limit=10)
-    await message.answer(_fmt_stats(stats, recent))
+    claim = await get_order_driver_event_stats(session, days=1)
+    await message.answer(
+        _fmt_stats(stats, recent)
+        + "\n\n"
+        + "Haydovchi buyurtma voronkasi (bugun):\n"
+        + f"👁 Ko'rish: <b>{claim['views']}</b>\n"
+        + f"🟢 Urinish: <b>{claim['attempts']}</b>\n"
+        + f"✅ Olish: <b>{claim['successes']}</b>"
+    )
 
 
 @router.message(Command("top", "reyting", "leaderboard"))

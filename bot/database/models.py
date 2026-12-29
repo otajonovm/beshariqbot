@@ -98,6 +98,17 @@ CANCEL_REASON_LABELS: dict[str, str] = {
     "phone": "📵 Telefon ko'tarmadi",
 }
 
+ORDER_STATUS_LABELS: dict[str, str] = {
+    OrderStatus.PENDING.value: "Kutilmoqda",
+    OrderStatus.ACCEPTED.value: "Qabul qilingan",
+    OrderStatus.CONFIRMED.value: "Tasdiqlangan",
+    OrderStatus.CANCELLED.value: "Bekor qilingan",
+}
+
+ORDER_EVENT_VIEW = "view"
+ORDER_EVENT_ATTEMPT = "attempt"
+ORDER_EVENT_SUCCESS = "success"
+
 _PROFILE_PLACEHOLDERS = {"", "—", "-", "n/a", "N/A"}
 
 
@@ -405,6 +416,12 @@ class Order(Base):
     def icon(self) -> str:
         return "📦" if self.order_type == OrderType.PARCEL.value else "🚖"
 
+    def type_display(self) -> str:
+        return "Pochta" if self.order_type == OrderType.PARCEL.value else "Yo'lovchi"
+
+    def status_display(self) -> str:
+        return ORDER_STATUS_LABELS.get(self.status, self.status)
+
     def detail_icon(self) -> str:
         return "ℹ️" if self.order_type == OrderType.PARCEL.value else "👥"
 
@@ -471,25 +488,54 @@ class Order(Base):
             f"📍 {self.direction_display()}"
         )
 
+    def to_driver_preview_text(self, passenger: User | None = None) -> str:
+        """Guruhdan ochilgan buyurtma: hali biriktirilmagan."""
+        return self._driver_card_text(
+            passenger,
+            header=f"{self.icon()} <b>Buyurtma #{self.id}</b>",
+            footer=(
+                "Mijoz bilan bog'laning. Mos kelsa "
+                "<b>«🟢 Ha, oldim»</b> ni bosing — buyurtma shunda sizga biriktiriladi."
+            ),
+        )
+
     def to_driver_private_text(self, passenger: User | None = None) -> str:
-        passenger_line = ""
+        if self.status == OrderStatus.CONFIRMED.value:
+            footer = "Buyurtma sizga biriktirildi. Mijoz bilan bog'laning."
+            header = f"✅ <b>Buyurtma #{self.id} sizniki</b>"
+        elif self.status == OrderStatus.ACCEPTED.value:
+            footer = (
+                "⚠️ <b>Diqqat:</b> Mijoz bilan bog'lanib, <b>3 daqiqa</b> ichida pastdagi "
+                "<b>«🟢 Ha, oldim»</b> tugmasini bosing!\n"
+                "Aks holda buyurtma avtomatik tarzda bekor qilinib, qaytadan guruhga tashlanadi."
+            )
+            header = f"{self.icon()} <b>Buyurtma sizniki! (#{self.id})</b>"
+        else:
+            return self.to_driver_preview_text(passenger)
+        return self._driver_card_text(passenger, header=header, footer=footer)
+
+    def _driver_card_text(
+        self,
+        passenger: User | None,
+        *,
+        header: str,
+        footer: str,
+    ) -> str:
+        passenger_line = "—"
         if passenger:
             uname = f" @{passenger.username}" if passenger.username else ""
-            passenger_line = f"\n👤 <b>Mijoz:</b> {passenger.full_name}{uname}"
-        detail = self.detail_display()
-        detail_line = (
-            f"\n{self.detail_icon()} <b>Tafsilot:</b> {detail}" if detail else ""
-        )
+            passenger_line = f"{passenger.full_name or 'Mijoz'}{uname}"
+        detail = self.detail_display() or "—"
         return (
-            f"{self.icon()} <b>Buyurtma sizniki! (#{self.id})</b>\n\n"
-            f"📍 <b>Yo'nalish:</b> {self.direction_display()}"
-            f"{detail_line}\n"
+            f"{header}\n\n"
+            f"📍 <b>Yo'nalish:</b> {self.direction_display()}\n"
+            f"{self.icon()} <b>Tur:</b> {self.type_display()}\n"
+            f"{self.detail_icon()} <b>Tafsilot:</b> {detail}\n"
             # <code> emas: oddiy matn Telegramda bosilganda qo'ng'iroq menyusini ochadi
-            f"📞 <b>Telefon:</b> {self.phone}"
-            f"{passenger_line}\n\n"
-            f"⚠️ <b>Diqqat:</b> Mijoz bilan bog'lanib, <b>3 daqiqa</b> ichida pastdagi "
-            f"<b>«🟢 Ha, oldim»</b> tugmasini bosing!\n"
-            f"Aks holda buyurtma avtomatik tarzda bekor qilinib, qaytadan guruhga tashlanadi."
+            f"📞 <b>Telefon:</b> {self.phone}\n"
+            f"👤 <b>Mijoz:</b> {passenger_line}\n"
+            f"📌 <b>Holat:</b> {self.status_display()}\n\n"
+            f"{footer}"
         )
 
 
@@ -583,6 +629,41 @@ class AdClick(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     user_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, server_default=func.now()
+    )
+
+
+class OrderDriverEvent(Base):
+    """Haydovchi buyurtma voronkasi: ko'rish / urinish / muvaffaqiyat.
+
+    telegram_update_id + action noyob — Telegram qayta yuborgan update
+    statistikani oshirmaydi. view va success esa (order, user, action)
+    bo'yicha bir marta yoziladi.
+    """
+
+    __tablename__ = "order_driver_events"
+    __table_args__ = (
+        UniqueConstraint(
+            "telegram_update_id",
+            "action",
+            name="uq_order_driver_events_update_action",
+        ),
+        Index("ix_order_driver_events_created", "created_at"),
+        Index("ix_order_driver_events_action", "action"),
+        Index(
+            "ix_order_driver_events_order_user_action",
+            "order_id",
+            "user_id",
+            "action",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    order_id: Mapped[int] = mapped_column(Integer, index=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    action: Mapped[str] = mapped_column(String(16))
+    telegram_update_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, server_default=func.now()
     )

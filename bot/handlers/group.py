@@ -7,19 +7,32 @@ import logging
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 from aiogram.filters import Command
-from aiogram.types import CallbackQuery, ChatMemberUpdated, InlineKeyboardMarkup, Message, User
+from aiogram.types import (
+    CallbackQuery,
+    ChatMemberUpdated,
+    InlineKeyboardMarkup,
+    Message,
+    Update,
+    User,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot.config import settings
 from bot.database.db_requests import (
-    claim_order,
     get_driver,
-    release_claim,
+    get_order,
+    record_order_driver_event,
     set_group_posts,
-    set_order_claim_message,
+    take_order,
 )
-from bot.database.models import Order
-from bot.keyboards.inline_kb import claim_kb, deal_kb
+from bot.database.models import (
+    ORDER_EVENT_ATTEMPT,
+    ORDER_EVENT_SUCCESS,
+    ORDER_EVENT_VIEW,
+    Order,
+    OrderStatus,
+)
+from bot.keyboards.inline_kb import claim_kb, deal_kb, preview_kb
 from bot.services.notify import notify_admins
 
 logger = logging.getLogger(__name__)
@@ -305,173 +318,168 @@ async def edit_group_card(
     order.set_posts_map(updated)
 
 
-async def process_claim(
-    bot: Bot,
-    session: AsyncSession,
-    *,
-    order_id: int,
-    user: User,
-) -> str:
-    """
-    Buyurtmani qabul qilish. Natija matni foydalanuvchiga ko'rsatiladi.
-    """
-    result, order = await claim_order(
-        session,
-        order_id,
-        user.id,
-        full_name=user.full_name or "",
-        username=user.username,
-    )
-
+def _claim_block_reason(result: str) -> str:
     if result == "not_found":
-        return "Buyurtma topilmadi."
+        return "Buyurtma topilmadi. Eski havola yoki o'chirilgan buyurtma."
     if result == "cooldown":
         return (
             "Siz bu buyurtmani avval o'z vaqtida tasdiqlamagansiz yoki bekor qilgansiz. "
             "Boshqa haydovchilar olishi mumkin."
         )
     if result == "taken":
-        return "Kechirasiz, ushbu buyurtmani boshqa haydovchi oldi!"
-    if result != "ok" or order is None:
-        return "Xatolik. Qayta urinib ko'ring."
+        return "Kechirasiz, ushbu buyurtmani boshqa haydovchi oldi."
+    return "Xatolik. Qayta urinib ko'ring."
+
+
+def _order_contact_kwargs(order: Order) -> dict:
+    passenger = order.passenger
+    return {
+        "phone": order.phone,
+        "passenger_id": passenger.telegram_id if passenger else None,
+        "passenger_username": passenger.username if passenger else None,
+    }
+
+
+async def show_order_preview(
+    bot: Bot,
+    session: AsyncSession,
+    *,
+    order_id: int,
+    user: User,
+    telegram_update_id: int | None = None,
+) -> str:
+    """Guruhdagi «Buyurtmani olish»: lichkada shu buyurtmani ko'rsatadi, hali band qilmaydi."""
+    order = await get_order(session, order_id, with_relations=True)
+    if order is None:
+        return _claim_block_reason("not_found")
+    if user.id in order.rejected_id_list():
+        return _claim_block_reason("cooldown")
+
+    await record_order_driver_event(
+        session,
+        order_id=order.id,
+        user_id=user.id,
+        action=ORDER_EVENT_VIEW,
+        telegram_update_id=telegram_update_id,
+    )
+    await session.commit()
+
+    if order.status == OrderStatus.CANCELLED.value:
+        return f"#{order.id} buyurtma bekor qilingan."
+    if order.status in {OrderStatus.ACCEPTED.value, OrderStatus.CONFIRMED.value}:
+        if order.driver_id == user.id:
+            await _send_taken_card(bot, session, order, user)
+            return ""
+        return _claim_block_reason("taken")
+    if order.status != OrderStatus.PENDING.value:
+        return f"#{order.id} buyurtma hozir olinmaydi. Holat: {order.status_display()}."
+
+    passenger = order.passenger
+    text = order.to_driver_preview_text(passenger)
+    kb = preview_kb(order.id, **_order_contact_kwargs(order))
+    try:
+        if order.photo_file_id:
+            await bot.send_photo(
+                chat_id=user.id,
+                photo=order.photo_file_id,
+                caption=text[:1024],
+                reply_markup=kb,
+            )
+        else:
+            await bot.send_message(chat_id=user.id, text=text, reply_markup=kb)
+    except TelegramForbiddenError:
+        return "Bot sizga lichka yozolmayapti. /start bosing va qayta urinib ko'ring."
+    return ""
+
+
+async def _send_taken_card(bot: Bot, session: AsyncSession, order: Order, user: User) -> None:
+    passenger = order.passenger
+    taken = order.status == OrderStatus.CONFIRMED.value
+    kb = deal_kb(order.id, taken=taken, **_order_contact_kwargs(order))
+    await bot.send_message(
+        chat_id=user.id,
+        text=order.to_driver_private_text(passenger),
+        reply_markup=kb,
+    )
+
+
+async def complete_take(
+    bot: Bot,
+    session: AsyncSession,
+    *,
+    order_id: int,
+    user: User,
+    telegram_update_id: int | None = None,
+) -> tuple[str, Order | None]:
+    """«Ha, oldim»: atomik biriktirish. (xabar, order)."""
+    await record_order_driver_event(
+        session,
+        order_id=order_id,
+        user_id=user.id,
+        action=ORDER_EVENT_ATTEMPT,
+        telegram_update_id=telegram_update_id,
+    )
+    result, order = await take_order(session, order_id, user.id)
+    if result not in {"ok", "already"} or order is None:
+        await session.commit()
+        return _claim_block_reason(result), order
+
+    first_success = result == "ok"
+    if first_success:
+        await record_order_driver_event(
+            session,
+            order_id=order.id,
+            user_id=user.id,
+            action=ORDER_EVENT_SUCCESS,
+            telegram_update_id=telegram_update_id,
+        )
+        await session.commit()
 
     driver = await get_driver(session, user.id)
     driver_name = (
         driver.full_name if driver and driver.full_name else (user.full_name or "Haydovchi")
     )
-    await edit_group_card(bot, order, order.to_claimed_group_text(driver_name))
-    await set_group_posts(session, order.id, order.posts_map())
-    await session.commit()
-
-    passenger = order.passenger
-    private_text = order.to_driver_private_text(passenger)
-    from bot.debug_agent import agent_log
-
-    try:
-        kb = deal_kb(
-            order.id,
-            phone=order.phone,
-            passenger_id=passenger.telegram_id if passenger else None,
-            passenger_username=passenger.username if passenger else None,
-        )
-        # #region agent log
-        agent_log(
-            "H3",
-            "group.py:process_claim",
-            "before_deal_send",
-            {
-                "order_id": order.id,
-                "user_id": user.id,
-                "kb_rows": len(kb.inline_keyboard),
-                "kb_dump": kb.model_dump(exclude_none=True),
-            },
-        )
-        # #endregion
-        sent_msg = await bot.send_message(
-            chat_id=user.id,
-            text=private_text,
-            reply_markup=kb,
-        )
-        # #region agent log
-        agent_log(
-            "H3",
-            "group.py:process_claim",
-            "after_deal_send",
-            {
-                "order_id": order.id,
-                "message_id": sent_msg.message_id,
-                "returned_markup": bool(sent_msg.reply_markup),
-                "returned_rows": (
-                    len(sent_msg.reply_markup.inline_keyboard)
-                    if sent_msg.reply_markup
-                    else 0
-                ),
-            },
-        )
-        # #endregion
-        if sent_msg.reply_markup is None:
-            try:
-                await bot.edit_message_reply_markup(
-                    chat_id=user.id,
-                    message_id=sent_msg.message_id,
-                    reply_markup=kb,
-                )
-                # #region agent log
-                agent_log(
-                    "H3",
-                    "group.py:process_claim",
-                    "deal_markup_reattached",
-                    {"order_id": order.id, "message_id": sent_msg.message_id},
-                )
-                # #endregion
-            except TelegramBadRequest as exc:
-                logger.warning("deal_kb qayta qo'yilmadi order=%s", order.id)
-                # #region agent log
-                agent_log(
-                    "H3",
-                    "group.py:process_claim",
-                    "deal_markup_reattach_fail",
-                    {"order_id": order.id, "error": str(exc)[:200]},
-                )
-                # #endregion
-        await set_order_claim_message(session, order.id, sent_msg.message_id)
-        # Telegram kontakt kartasi: bosilsa to'g'ridan-to'g'ri qo'ng'iroq/saqlash
-        try:
-            await bot.send_contact(
-                chat_id=user.id,
-                phone_number=order.phone,
-                first_name=(passenger.full_name if passenger and passenger.full_name else "Yo'lovchi")[:64],
-                reply_to_message_id=sent_msg.message_id,
-            )
-        except (TelegramBadRequest, TelegramForbiddenError):
-            logger.info("Kontakt kartasi yuborilmadi order=%s", order.id)
-    except TelegramForbiddenError:
-        # #region agent log
-        agent_log(
-            "H4",
-            "group.py:process_claim",
-            "forbidden_dm",
-            {"order_id": order.id, "user_id": user.id},
-        )
-        # #endregion
-        await release_claim(session, order.id, user.id)
-        await edit_group_card(
-            bot,
-            order,
-            order.to_group_text(),
-            reply_markup=claim_kb(order.id),
-        )
+    if first_success:
+        await edit_group_card(bot, order, order.to_confirmed_group_text(driver_name))
         await set_group_posts(session, order.id, order.posts_map())
         await session.commit()
-        return "Bot sizga lichka yozolmayapti. /start bosing va qayta urinib ko'ring."
+        passenger = order.passenger
+        if passenger:
+            try:
+                await bot.send_message(
+                    passenger.telegram_id,
+                    f"🚘 Haydovchi <b>{driver_name}</b> buyurtmangizni (#{order.id}) oldi.\n"
+                    "Tez orada siz bilan bog'lanadi.",
+                )
+            except TelegramForbiddenError:
+                logger.info("Mijoz %s botni bloklagan", passenger.telegram_id)
+    if result == "already":
+        return "already", order
+    return f"✅ #{order.id} buyurtma sizga biriktirildi.", order
 
-    if passenger:
-        try:
-            await bot.send_message(
-                passenger.telegram_id,
-                f"🚘 Haydovchi <b>{driver_name}</b> buyurtmangizni (#{order.id}) qabul qildi.\n"
-                "Tez orada siz bilan bog'lanadi.",
-            )
-        except TelegramForbiddenError:
-            logger.info("Mijoz %s botni bloklagan", passenger.telegram_id)
 
-    await _maybe_remind_profile(bot, session, user.id)
-    return f"✅ Buyurtma #{order.id} sizniki! Tafsilotlar yuqorida."
-
-
-async def _maybe_remind_profile(bot: Bot, session: AsyncSession, user_id: int) -> None:
-    driver = await get_driver(session, user_id)
-    if driver is not None and driver.is_profile_complete():
-        return
-    try:
-        await bot.send_message(
-            user_id,
-            "ℹ️ Profilingiz hali to'liq emas.\n"
-            "Botda <b>👤 Profilim</b> yoki <b>📢 E'lon berish</b> orqali "
-            "faqat yetishmayotgan maydonlarni to'ldiring.",
-        )
-    except TelegramForbiddenError:
-        pass
+async def process_claim(
+    bot: Bot,
+    session: AsyncSession,
+    *,
+    order_id: int,
+    user: User,
+    telegram_update_id: int | None = None,
+) -> str:
+    """
+    Eski guruh callbacklari: lichkaga preview yuboradi.
+    Band qilish faqat «Ha, oldim» da.
+    """
+    preview = await show_order_preview(
+        bot,
+        session,
+        order_id=order_id,
+        user=user,
+        telegram_update_id=telegram_update_id,
+    )
+    if preview:
+        return preview
+    return "Buyurtma lichkangizda ochildi. Mos kelsa «Ha, oldim» ni bosing."
 
 
 @router.message(Command("top", "reyting", "leaderboard"))
@@ -493,8 +501,12 @@ async def cmd_group_top(message: Message, session: AsyncSession) -> None:
 
 
 @router.callback_query(F.data.startswith("claim:"))
-async def claim_order_cb(callback: CallbackQuery, session: AsyncSession) -> None:
-    """Eski callback tugmalar uchun (agar guruhda qolgan bo'lsa)."""
+async def claim_order_cb(
+    callback: CallbackQuery,
+    session: AsyncSession,
+    event_update: Update,
+) -> None:
+    """Eski callback tugmalar: lichkada preview, darhol band qilmaydi."""
     user = callback.from_user
     if user is None or not callback.data:
         await callback.answer()
@@ -505,5 +517,11 @@ async def claim_order_cb(callback: CallbackQuery, session: AsyncSession) -> None
         await callback.answer("Noto'g'ri buyurtma.", show_alert=True)
         return
 
-    text = await process_claim(callback.bot, session, order_id=order_id, user=user)
+    text = await process_claim(
+        callback.bot,
+        session,
+        order_id=order_id,
+        user=user,
+        telegram_update_id=event_update.update_id,
+    )
     await callback.answer(text[:200], show_alert=True)

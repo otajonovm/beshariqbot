@@ -43,6 +43,7 @@ def test_departure_kb_is_compact():
     kb = departure_time_kb("Bugun soat 18:00 da Beshariqdan", prefix="adep")
     data = {b.callback_data for row in kb.inline_keyboard for b in row}
     assert data == {
+        "adep:last",
         "adep:now",
         "adep:2h",
         "adep:eve",
@@ -50,6 +51,9 @@ def test_departure_kb_is_compact():
         "adep:custom",
         "adep:cancel",
     }
+    compact = departure_time_kb(prefix="adep")
+    compact_data = {b.callback_data for row in compact.inline_keyboard for b in row}
+    assert "adep:last" not in compact_data
 
 
 def test_apply_departure_no_duplicate():

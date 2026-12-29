@@ -20,6 +20,7 @@ from bot.keyboards.default_kb import (
     BTN_AUTO_LAST,
     BTN_AUTO_NEW,
     BTN_AUTO_POST,
+    BTN_AUTO_SETUP,
     BTN_AUTO_STOP,
     BTN_CANCEL,
     BTN_INT_30,
@@ -160,10 +161,41 @@ async def on_auto_post_start(
         )
         _ = left
         return
+    payload = hydrate_last_raw(driver) or get_last_raw(driver.telegram_id)
+    if payload is not None:
+        interval = 60 if 60 in settings.auto_post_interval_choices else (
+            settings.auto_post_interval_choices[0]
+            if settings.auto_post_interval_choices
+            else 60
+        )
+        duration = 120 if 120 in settings.auto_post_duration_choices_min else (
+            settings.auto_post_duration_choices_min[-1]
+            if settings.auto_post_duration_choices_min
+            else 120
+        )
+        await state.update_data(
+            ap_text=payload.text,
+            ap_photo=payload.photo_file_id,
+            ap_departure=payload.departure_text or driver.last_departure_text,
+            ap_seats=payload.seats_hint,
+            ap_direction=payload.direction,
+            ap_interval=interval,
+            ap_duration=duration,
+        )
+        await state.set_state(DriverAutoPost.confirm)
+        n = len(post_targets())
+        await message.answer(
+            "Oxirgi e'lon ishlatiladi.\n"
+            f"Har <b>{format_interval_human(interval)}</b>da, "
+            f"<b>{format_duration_human(duration)}</b> davomida "
+            f"<b>{n}</b> ta guruhga yuboriladi.\n\n"
+            "Standart sozlama bilan yoqing yoki o'zgartiring.",
+            reply_markup=auto_post_confirm_kb(show_setup=True),
+        )
+        return
     await state.set_state(DriverAutoPost.source)
     await message.answer(
-        "Qaysi e'lon avtomatik tashlansin?\n"
-        f"· <b>{BTN_AUTO_LAST}</b> — oxirgi e'lon (standart)\n"
+        "Oxirgi e'lon yo'q. Yangi matn tashlang yoki avval e'lon yuboring.\n"
         f"· <b>{BTN_AUTO_NEW}</b> — yangi matn tashlang",
         reply_markup=auto_post_source_kb(),
     )
@@ -172,6 +204,11 @@ async def on_auto_post_start(
 @router.message(DriverAutoPost.source, F.text == BTN_CANCEL)
 @router.message(DriverAutoPost.interval, F.text == BTN_CANCEL)
 @router.message(DriverAutoPost.duration, F.text == BTN_CANCEL)
+@router.message(DriverAutoPost.confirm, F.text == BTN_AUTO_SETUP)
+async def auto_setup_from_confirm(message: Message, state: FSMContext) -> None:
+    await _ask_interval(message, state)
+
+
 @router.message(DriverAutoPost.confirm, F.text.in_({BTN_CANCEL, BTN_ABORT}))
 @router.message(DriverAutoPost.waiting_new, F.text == BTN_CANCEL)
 @router.message(DriverAutoPost.new_departure, F.text == BTN_CANCEL)
