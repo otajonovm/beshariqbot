@@ -331,13 +331,62 @@ def _claim_block_reason(result: str) -> str:
     return "Xatolik. Qayta urinib ko'ring."
 
 
-def _order_contact_kwargs(order: Order) -> dict:
+def _order_contact_kwargs(order: Order, *, include_passenger_link: bool = True) -> dict:
     passenger = order.passenger
     return {
         "phone": order.phone,
-        "passenger_id": passenger.telegram_id if passenger else None,
-        "passenger_username": passenger.username if passenger else None,
+        "passenger_id": (
+            passenger.telegram_id if include_passenger_link and passenger else None
+        ),
+        "passenger_username": (
+            passenger.username if include_passenger_link and passenger else None
+        ),
     }
+
+
+def _privacy_blocked(exc: BaseException) -> bool:
+    text = str(exc).upper()
+    return "BUTTON_USER" in text or "USER_PRIVACY" in text
+
+
+async def _send_preview_card(
+    bot: Bot,
+    order: Order,
+    user: User,
+    *,
+    trace_id: str,
+) -> None:
+    """Preview kartani yuboradi. Privacy tugmasi xatosida havolasiz qayta urinadi."""
+    from bot.services.claim_guard import claim_log
+
+    text = order.to_driver_preview_text(order.passenger)
+    kb = preview_kb(order.id, **_order_contact_kwargs(order))
+
+    async def _send(markup: InlineKeyboardMarkup) -> None:
+        if order.photo_file_id:
+            await bot.send_photo(
+                chat_id=user.id,
+                photo=order.photo_file_id,
+                caption=text[:1024],
+                reply_markup=markup,
+            )
+        else:
+            await bot.send_message(chat_id=user.id, text=text, reply_markup=markup)
+
+    try:
+        await _send(kb)
+    except TelegramBadRequest as exc:
+        if not _privacy_blocked(exc):
+            raise
+        claim_log(
+            trace_id,
+            "preview_privacy_fallback",
+            order_id=order.id,
+            user_id=user.id,
+            error=type(exc).__name__,
+        )
+        await _send(preview_kb(order.id, **_order_contact_kwargs(order, include_passenger_link=False)))
+    claim_log(trace_id, "preview_sent", order_id=order.id, user_id=user.id, telegram="ok")
 
 
 async def show_order_preview(
@@ -347,9 +396,32 @@ async def show_order_preview(
     order_id: int,
     user: User,
     telegram_update_id: int | None = None,
+    trace_id: str | None = None,
 ) -> str:
     """Guruhdagi «Buyurtmani olish»: lichkada shu buyurtmani ko'rsatadi, hali band qilmaydi."""
+    import time
+
+    from bot.services.claim_guard import claim_log, new_trace_id
+
+    trace_id = trace_id or new_trace_id()
+    started = time.perf_counter()
+    claim_log(
+        trace_id,
+        "preview_start",
+        update_id=telegram_update_id,
+        user_id=user.id,
+        order_id=order_id,
+    )
     order = await get_order(session, order_id, with_relations=True)
+    claim_log(
+        trace_id,
+        "db_order",
+        order_id=order_id,
+        user_id=user.id,
+        found=order is not None,
+        status=getattr(order, "status", None),
+        driver_id=getattr(order, "driver_id", None),
+    )
     if order is None:
         return _claim_block_reason("not_found")
     if user.id in order.rejected_id_list():
@@ -368,39 +440,71 @@ async def show_order_preview(
         return f"#{order.id} buyurtma bekor qilingan."
     if order.status in {OrderStatus.ACCEPTED.value, OrderStatus.CONFIRMED.value}:
         if order.driver_id == user.id:
-            await _send_taken_card(bot, session, order, user)
+            await _send_taken_card(bot, session, order, user, trace_id=trace_id)
             return ""
         return _claim_block_reason("taken")
     if order.status != OrderStatus.PENDING.value:
         return f"#{order.id} buyurtma hozir olinmaydi. Holat: {order.status_display()}."
 
-    passenger = order.passenger
-    text = order.to_driver_preview_text(passenger)
-    kb = preview_kb(order.id, **_order_contact_kwargs(order))
     try:
-        if order.photo_file_id:
-            await bot.send_photo(
-                chat_id=user.id,
-                photo=order.photo_file_id,
-                caption=text[:1024],
-                reply_markup=kb,
-            )
-        else:
-            await bot.send_message(chat_id=user.id, text=text, reply_markup=kb)
+        await _send_preview_card(bot, order, user, trace_id=trace_id)
     except TelegramForbiddenError:
+        claim_log(
+            trace_id,
+            "forbidden_dm",
+            order_id=order.id,
+            user_id=user.id,
+            error="TelegramForbiddenError",
+        )
         return "Bot sizga lichka yozolmayapti. /start bosing va qayta urinib ko'ring."
+    except TelegramBadRequest:
+        logger.exception("preview send failed order=%s", order.id)
+        return "Buyurtma ma'lumotini yuborib bo'lmadi. Qayta urinib ko'ring."
+    claim_log(
+        trace_id,
+        "preview_done",
+        order_id=order.id,
+        user_id=user.id,
+        duration_ms=int((time.perf_counter() - started) * 1000),
+    )
     return ""
 
 
-async def _send_taken_card(bot: Bot, session: AsyncSession, order: Order, user: User) -> None:
+async def _send_taken_card(
+    bot: Bot,
+    session: AsyncSession,
+    order: Order,
+    user: User,
+    *,
+    trace_id: str | None = None,
+) -> None:
+    del session
+    from bot.services.claim_guard import claim_log, new_trace_id
+
+    trace_id = trace_id or new_trace_id()
     passenger = order.passenger
     taken = order.status == OrderStatus.CONFIRMED.value
+    text = order.to_driver_private_text(passenger)
     kb = deal_kb(order.id, taken=taken, **_order_contact_kwargs(order))
-    await bot.send_message(
-        chat_id=user.id,
-        text=order.to_driver_private_text(passenger),
-        reply_markup=kb,
-    )
+    try:
+        await bot.send_message(chat_id=user.id, text=text, reply_markup=kb)
+    except TelegramBadRequest as exc:
+        if not _privacy_blocked(exc):
+            raise
+        claim_log(
+            trace_id,
+            "taken_privacy_fallback",
+            order_id=order.id,
+            user_id=user.id,
+            error=type(exc).__name__,
+        )
+        kb = deal_kb(
+            order.id,
+            taken=taken,
+            **_order_contact_kwargs(order, include_passenger_link=False),
+        )
+        await bot.send_message(chat_id=user.id, text=text, reply_markup=kb)
+    claim_log(trace_id, "taken_sent", order_id=order.id, user_id=user.id, telegram="ok")
 
 
 async def complete_take(
@@ -446,9 +550,12 @@ async def complete_take(
         passenger = order.passenger
         if passenger:
             try:
+                from html import escape
+
+                safe_driver = escape(driver_name, quote=False)
                 await bot.send_message(
                     passenger.telegram_id,
-                    f"🚘 Haydovchi <b>{driver_name}</b> buyurtmangizni (#{order.id}) oldi.\n"
+                    f"🚘 Haydovchi <b>{safe_driver}</b> buyurtmangizni (#{order.id}) oldi.\n"
                     "Tez orada siz bilan bog'lanadi.",
                 )
             except TelegramForbiddenError:

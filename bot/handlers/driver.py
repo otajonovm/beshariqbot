@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from aiogram import F, Router
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
@@ -150,7 +150,7 @@ def _fmt_until(dt: datetime | None) -> str:
     if dt is None:
         return "—"
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
+        dt = dt.replace(tzinfo=UTC)
     local = dt.astimezone()
     return local.strftime("%d.%m.%Y %H:%M")
 
@@ -163,9 +163,7 @@ def _normalize_phone(raw: str) -> str | None:
         cleaned = "+" + cleaned[2:]
     elif cleaned.startswith("9") and len(cleaned) == 9:
         cleaned = "+998" + cleaned
-    elif cleaned.startswith("998") and not cleaned.startswith("+"):
-        cleaned = "+" + cleaned
-    elif not cleaned.startswith("+"):
+    elif cleaned.startswith("998") and not cleaned.startswith("+") or not cleaned.startswith("+"):
         cleaned = "+" + cleaned
     return cleaned
 
@@ -181,8 +179,8 @@ def _panel_kb(
     driver: Driver | int | None = None,
     *,
     auto_active: bool | None = None,
-) -> "ReplyKeyboardMarkup":
-    from bot.services.feature_flags import driver_feature_enabled, is_enabled
+) -> ReplyKeyboardMarkup:
+    from bot.services.feature_flags import driver_feature_enabled
 
     drv_obj: Driver | None = driver if isinstance(driver, Driver) else None
     if isinstance(driver, Driver):
@@ -498,7 +496,7 @@ async def on_announce(message: Message, state: FSMContext, session: AsyncSession
     await _start_announce(message, state, driver)
 
 
-def _announce_direction_kb() -> "ReplyKeyboardMarkup":
+def _announce_direction_kb() -> ReplyKeyboardMarkup:
     return announce_direction_kb()
 
 
@@ -676,8 +674,8 @@ async def announce_seats(message: Message, state: FSMContext, session: AsyncSess
         await state.clear()
         await message.answer("Profil topilmadi.", reply_markup=main_menu_kb())
         return
-    from bot.handlers.auto_post import looks_like_no_seats, maybe_stop_auto_for_no_seats
     from bot.database.models import async_session_maker
+    from bot.handlers.auto_post import looks_like_no_seats, maybe_stop_auto_for_no_seats
 
     if looks_like_no_seats(seats):
         await maybe_stop_auto_for_no_seats(
@@ -2364,6 +2362,7 @@ async def claim_preview_ok(
         return
 
     passenger = order.passenger
+    private_text = order.to_driver_private_text(passenger)
     kb = deal_kb(
         order.id,
         taken=True,
@@ -2371,25 +2370,33 @@ async def claim_preview_ok(
         passenger_id=passenger.telegram_id if passenger else None,
         passenger_username=passenger.username if passenger else None,
     )
-    try:
+    fallback_kb = deal_kb(
+        order.id,
+        taken=True,
+        phone=order.phone,
+    )
+
+    async def _show_taken(markup) -> None:
         if callback.message.photo:
             await callback.message.edit_caption(
-                caption=order.to_driver_private_text(passenger)[:1024],
-                reply_markup=kb,
+                caption=private_text[:1024],
+                reply_markup=markup,
             )
         else:
-            await callback.message.edit_text(
-                order.to_driver_private_text(passenger),
-                reply_markup=kb,
-            )
-    except TelegramBadRequest:
+            await callback.message.edit_text(private_text, reply_markup=markup)
+
+    try:
+        await _show_taken(kb)
+    except TelegramBadRequest as exc:
+        blocked = "BUTTON_USER" in str(exc).upper() or "USER_PRIVACY" in str(exc).upper()
+        retry_kb = fallback_kb if blocked else kb
         try:
-            await callback.message.edit_reply_markup(reply_markup=kb)
+            await callback.message.edit_reply_markup(reply_markup=retry_kb)
         except TelegramBadRequest:
-            await callback.message.answer(
-                order.to_driver_private_text(passenger),
-                reply_markup=kb,
-            )
+            try:
+                await callback.message.answer(private_text, reply_markup=retry_kb)
+            except TelegramBadRequest:
+                await callback.message.answer(private_text, reply_markup=fallback_kb)
     if text != "already":
         await callback.message.answer(text)
         await callback.answer("Olindi")

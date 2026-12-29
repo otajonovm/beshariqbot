@@ -28,10 +28,12 @@ from bot.handlers.auto_post import router as auto_post_router
 from bot.handlers.driver import router as driver_router
 from bot.handlers.group import router as group_router
 from bot.handlers.passenger import router as passenger_router
+from bot.handlers.start import router as start_router
 from bot.relay.admins import admin_cache
 from bot.relay.middleware import RelayMiddleware
 from bot.relay.service import dedup
 from bot.relay.store import load_keywords, warm_dedup
+from bot.services.claim_guard import UpdateDedupMiddleware
 from bot.services.scheduler import setup_scheduler
 
 logger = logging.getLogger(__name__)
@@ -346,8 +348,11 @@ async def main() -> None:
     from bot.debug_agent import DebugUpdateMiddleware
 
     dp.update.outer_middleware(DebugUpdateMiddleware())
+    dp.update.outer_middleware(UpdateDedupMiddleware())
     dp.update.outer_middleware(RelayMiddleware())
     dp.update.outer_middleware(DbSessionMiddleware())
+    # /start birinchi: FSM va e'lon handlerlari deep-link payloadni yutmasin.
+    dp.include_router(start_router)
     # auto_post / driver passenger dan oldin: e'lon yo'nalishi tugmalari chalkashmasin
     dp.include_router(auto_post_router)
     dp.include_router(driver_router)

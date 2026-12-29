@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 from datetime import UTC, datetime
 from enum import Enum
 from typing import Any
@@ -472,20 +473,24 @@ class Order(Base):
         return "\n".join(lines)
 
     def to_claimed_group_text(self, driver_name: str) -> str:
+        safe_name = html.escape(driver_name or "Haydovchi", quote=False)
         lines = [
-            f"✅ Buyurtmani <b>{driver_name}</b> qabul qildi (#{self.id})",
-            f"📍 {self.direction_display()}",
+            f"✅ Buyurtmani <b>{safe_name}</b> qabul qildi (#{self.id})",
+            f"📍 {html.escape(self.direction_display(), quote=False)}",
         ]
         detail = self.detail_display()
         if detail:
-            lines.append(f"{self.detail_icon()} {detail}")
+            lines.append(
+                f"{self.detail_icon()} {html.escape(detail, quote=False)}"
+            )
         return "\n".join(lines)
 
     def to_confirmed_group_text(self, driver_name: str) -> str:
+        safe_name = html.escape(driver_name or "Haydovchi", quote=False)
         return (
             f"✅ <b>Safar tasdiqlandi</b> (#{self.id})\n"
-            f"🚘 Haydovchi: {driver_name}\n"
-            f"📍 {self.direction_display()}"
+            f"🚘 Haydovchi: {safe_name}\n"
+            f"📍 {html.escape(self.direction_display(), quote=False)}"
         )
 
     def to_driver_preview_text(self, passenger: User | None = None) -> str:
@@ -523,16 +528,21 @@ class Order(Base):
     ) -> str:
         passenger_line = "—"
         if passenger:
-            uname = f" @{passenger.username}" if passenger.username else ""
-            passenger_line = f"{passenger.full_name or 'Mijoz'}{uname}"
-        detail = self.detail_display() or "—"
+            safe_name = html.escape(passenger.full_name or "Mijoz", quote=False)
+            uname = ""
+            if passenger.username:
+                uname = " @" + html.escape(passenger.username, quote=False)
+            passenger_line = f"{safe_name}{uname}"
+        detail = html.escape(self.detail_display() or "—", quote=False)
+        safe_phone = html.escape(self.phone or "—", quote=False)
+        safe_route = html.escape(self.direction_display(), quote=False)
         return (
             f"{header}\n\n"
-            f"📍 <b>Yo'nalish:</b> {self.direction_display()}\n"
+            f"📍 <b>Yo'nalish:</b> {safe_route}\n"
             f"{self.icon()} <b>Tur:</b> {self.type_display()}\n"
             f"{self.detail_icon()} <b>Tafsilot:</b> {detail}\n"
             # <code> emas: oddiy matn Telegramda bosilganda qo'ng'iroq menyusini ochadi
-            f"📞 <b>Telefon:</b> {self.phone}\n"
+            f"📞 <b>Telefon:</b> {safe_phone}\n"
             f"👤 <b>Mijoz:</b> {passenger_line}\n"
             f"📌 <b>Holat:</b> {self.status_display()}\n\n"
             f"{footer}"
