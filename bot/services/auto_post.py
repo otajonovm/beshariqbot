@@ -23,7 +23,12 @@ from bot.database.db_requests import (
     update_auto_post_after_send,
 )
 from bot.database.models import AutoPostSession, AutoPostStatus, Driver, utcnow
-from bot.services.driver_raw_post import RawPayload, post_targets, save_last_raw, send_one
+from bot.services.driver_raw_post import (
+    RawPayload,
+    resolve_post_targets,
+    save_last_raw,
+    send_one,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -203,7 +208,7 @@ async def run_auto_post_cycle(
         set_auto_active(sess.driver_id, False)
         return
 
-    targets = post_targets(driver_ref)
+    targets = await resolve_post_targets(driver_ref, auto=True)
     new_ids: dict[int, int] = dict(old_ids)
     hit_rate = False
     already_notified = bool(sess.rate_notified)

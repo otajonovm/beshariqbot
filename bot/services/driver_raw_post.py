@@ -115,19 +115,51 @@ def compose_body(
     )
 
 
-def post_targets(driver: Driver | None = None) -> list[int]:
-    """Ulangan guruhlar; 426. Global (faqat taksi hub) chiqarilgan.
+def clear_unreachable_chat(chat_id: int) -> None:
+    """Bot qayta admin bo'lganda e'lon targetiga qaytarish."""
+    _unreachable_chats.discard(int(chat_id))
 
-    multi_group o'chiq bo'lsa — faqat birinchi **yetarli** guruh.
-    Kicked/forbidden guruhlar (_unreachable_chats) chiqariladi.
+
+def post_targets(driver: Driver | None = None, *, auto: bool = False) -> list[int]:
+    """Haydovchi e'lon guruhlari: DB flaglari (yangi guruhlar ham), env fallback.
+
+    - Asosiy manba: bot_groups.flag_driver_posts / flag_auto_posts (xotira keshi)
+    - Kesh bo'sh bo'lsa: SUPERGROUP_IDS / DRIVER_POST_GROUP_IDS (eski mantiq)
+    - 426. Global (asosiy hub) chiqarilgan
+    - multi_group o'chiq bo'lsa — faqat birinchi yetarli guruh
+    - Kicked/forbidden guruhlar (_unreachable_chats) chiqariladi
     """
+    from bot.relay import policy as relay_policy
     from bot.services.feature_flags import driver_feature_enabled
 
-    targets = [
-        cid
-        for cid in settings.resolved_driver_post_group_ids
-        if cid not in _unreachable_chats
-    ]
+    cached = relay_policy.driver_post_ids(auto=auto)
+    base = list(cached) if cached is not None else list(settings.resolved_driver_post_group_ids)
+    targets = [cid for cid in base if cid not in _unreachable_chats]
+    if driver is not None and not driver_feature_enabled("multi_group", driver):
+        return targets[:1]
+    return targets
+
+
+async def resolve_post_targets(
+    driver: Driver | None = None,
+    *,
+    auto: bool = False,
+) -> list[int]:
+    """Yuborishdan oldin DB dan yangilab target olish (yangi guruhlar darhol kiradi)."""
+    from bot.database.models import async_session_maker
+    from bot.services.bot_groups import driver_post_chat_ids, list_groups
+    from bot.services.feature_flags import driver_feature_enabled
+
+    try:
+        async with async_session_maker() as session:
+            groups = await list_groups(session)
+            await session.commit()
+        base = driver_post_chat_ids(groups, auto=auto)
+    except Exception:
+        logger.exception("driver post targets DB dan olinmadi — kesh/env")
+        return post_targets(driver, auto=auto)
+
+    targets = [cid for cid in base if cid not in _unreachable_chats]
     if driver is not None and not driver_feature_enabled("multi_group", driver):
         return targets[:1]
     return targets
@@ -228,7 +260,7 @@ async def post_to_main(
 
     Birinchi target kicked bo'lsa — keyingilarini sinab ko'radi.
     """
-    targets = post_targets(driver)
+    targets = await resolve_post_targets(driver)
     if not targets:
         return None, "Guruhlar sozlanmagan", None
     last_err: str | None = None
@@ -290,7 +322,7 @@ async def post_to_rest(
 ) -> tuple[list[int], list[tuple[int, str]], dict[int, int]]:
     """Qolgan guruhlarga parallel. Qaytaradi: ok, failed, {chat_id: message_id}."""
     skip = skip_chat_ids or set()
-    rest = [cid for cid in post_targets(driver) if cid not in skip]
+    rest = [cid for cid in await resolve_post_targets(driver) if cid not in skip]
     if not rest:
         return [], [], {}
     results = await asyncio.gather(
